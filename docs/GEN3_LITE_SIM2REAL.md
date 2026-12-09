@@ -303,11 +303,11 @@ That is the controller model, which G3 will pin down.
 
 | Gate | Status |
 | --- | --- |
-| G0 instrument check on the arm | not started (robot machine, operator) |
+| G0 instrument check on the arm | done 9 Dec 2026: `docs/GEN3_LITE_REAL2SIM_RESULTS.md` |
 | G1 simulator choice | done: mjlab on MuJoCo Warp |
 | G1b T1 scene, scripted grasp, stability, step size | passed (above) |
 | G2 command path parity, guard replay | passed, for the scripted and the teacher rollouts |
-| G3 system identification | tools rehearsed on a simulated arm, gripper speed included; needs recordings from the real arm |
+| G3 system identification | measured 9 Dec 2026. Streaming yaml passes (95th percentile 1.6 mm held out, 2.0 to 2.4 mm on the replays); stock yaml fails on a constant 3.7 mm settled offset (5.4 mm). Gripper 1.52 units/s. `docs/GEN3_LITE_REAL2SIM_RESULTS.md` |
 | G4 teacher on T1 | passed at the present level of randomization (above); repeat with G3's ranges |
 | G6 sim-to-sim in Genesis | the control path transfers (contract matched, commands 100 ms apart, 0 guard blocks); one checkpoint passes (43 of 50) and the two converged ones fail (0 of 50) on the gripper model. Open until the real gripper is measured |
 | G5 student, G7 to G9 on the arm | not started |

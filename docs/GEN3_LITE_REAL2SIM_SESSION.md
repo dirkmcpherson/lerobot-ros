@@ -3,7 +3,12 @@
 One session on the robot machine (Ubuntu 24.04, ROS 2 Jazzy). No learned policy runs.
 The session measures how the real controller and gripper respond, so the simulators can
 be set to match. Why: `docs/GEN3_LITE_SIM2REAL.md`, gates G3, G6 and G7. Written
-8 Dec 2026; none of this has run on the arm yet.
+8 Dec 2026.
+
+**Run on 9 Dec 2026: results in `docs/GEN3_LITE_REAL2SIM_RESULTS.md`.** Two commands below
+do not work as written. The move from home to the reset pose is blocked by the workspace
+guard: give the first run `--robot.home_position='[0.7, 0.55, 2.3, 0.0, 0.0, 0.0]'` and every
+later run `--robot.home_on_connect=false`. See "What differed" in the results.
 
 **The operator runs every command that moves the arm, with a hand on the emergency
 stop.** Every command below that has `--run.confirm_motion=true` moves the arm.
