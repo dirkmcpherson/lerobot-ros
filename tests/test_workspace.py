@@ -289,3 +289,21 @@ def test_a_failing_command_does_not_end_the_session(tmp_path, task_files, capsys
     assert "that command failed (ZeroDivisionError" in out
     assert session.quit  # it reached the later commands
     env.close()
+
+
+def test_srdf_is_found_in_a_checkout_when_ros_is_not_installed(tmp_path, monkeypatch):
+    """A Genesis or fake-arm run on a machine without ROS still gets the SRDF (without it
+    the guard reports neighbouring links as colliding)."""
+    import sys
+
+    from lerobot_backends.ros2 import workspace_guard
+
+    monkeypatch.setitem(sys.modules, "ament_index_python", None)  # importing it now raises ImportError
+    monkeypatch.setitem(sys.modules, "ament_index_python.packages", None)
+    monkeypatch.setenv("HOME", str(tmp_path / "nohome"))
+    monkeypatch.setenv("KORTEX_DESCRIPTION_PARENT", str(tmp_path))
+    assert workspace_guard.gen3_lite_srdf() is None
+    srdf = tmp_path / workspace_guard.SRDF_IN_CHECKOUT
+    srdf.parent.mkdir(parents=True)
+    srdf.write_text("<robot/>")
+    assert workspace_guard.gen3_lite_srdf() == str(srdf)

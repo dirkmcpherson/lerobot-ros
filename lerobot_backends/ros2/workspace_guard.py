@@ -38,8 +38,24 @@ def gen3_lite_urdf() -> str:
     return f.name
 
 
+SRDF_IN_CHECKOUT = "kortex_moveit_config/kinova_gen3_lite_moveit_config/config/gen3_lite.srdf"
+
+
 def gen3_lite_srdf() -> str | None:
-    from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
+    try:
+        from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
+    except ImportError:
+        # No ROS on this machine (a Genesis or fake-arm run with robot.urdf_path and
+        # robot.mesh_package_dirs given): take the SRDF from a ros2_kortex checkout, the
+        # same places the Genesis backend looks for the meshes.
+        import os
+        import pathlib
+
+        roots = [os.environ.get("KORTEX_DESCRIPTION_PARENT"), pathlib.Path.home() / "workspace/ros2_kortex_ws/src/ros2_kortex"]
+        for root in roots:
+            if root and (pathlib.Path(root) / SRDF_IN_CHECKOUT).is_file():
+                return str(pathlib.Path(root) / SRDF_IN_CHECKOUT)
+        return None
 
     try:
         share = get_package_share_directory("kinova_gen3_lite_moveit_config")

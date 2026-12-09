@@ -1,0 +1,10 @@
+{
+  "robot": {
+    "type": "gen3_lite_hil_genesis",
+    "ee_bounds_min": [0.24, 0.04, 0.05],
+    "ee_bounds_max": [0.40, 0.28, 0.24],
+    "object_start": [0.32, 0.10, 0.05],
+    "object_start_jitter": [0.06, 0.04, 0.0]
+  },
+  "runner": {"episodes": 50, "success": "task_state", "privileged": "task_state"}
+}

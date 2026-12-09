@@ -208,3 +208,6 @@ __marimo__/
 # HIL-SERL
 runs/
 .venv-hilserl/
+
+# sim2real: MuJoCo warning log
+MUJOCO_LOG.TXT
