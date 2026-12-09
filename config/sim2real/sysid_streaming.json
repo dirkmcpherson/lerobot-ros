@@ -1,0 +1,526 @@
+{
+  "mode": {
+    "start": "desired",
+    "interpolation": "linear"
+  },
+  "start_margin": 1.467,
+  "interpolation_margin": 1.917,
+  "per_joint": {
+    "delay_s": [
+      0.015,
+      0.0,
+      0.01,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "natural_freq_hz": [
+      13.84427,
+      4.94408,
+      11.35254,
+      7.32975,
+      7.32975,
+      5.88962
+    ],
+    "damping_ratio": [
+      0.75452,
+      0.30708,
+      0.6025,
+      0.46387,
+      0.46387,
+      0.41451
+    ],
+    "lag_s": [
+      0.03235,
+      0.01977,
+      0.02689,
+      0.02014,
+      0.02014,
+      0.0224
+    ],
+    "excited": [
+      true,
+      true,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "held_out_tool_error": {
+    "rms_m": 0.0010824609321949037,
+    "p95_m": 0.0016316147316134163,
+    "max_m": 0.0027010278205603687
+  },
+  "gate_tool_error_m": 0.005,
+  "passes_gate": true,
+  "randomization": {
+    "delay_s": [
+      0.0,
+      0.0175
+    ],
+    "natural_freq_hz": [
+      4.9441,
+      18.0
+    ],
+    "damping_ratio": [
+      0.3071,
+      0.8133
+    ]
+  },
+  "modes": [
+    {
+      "start": "desired",
+      "interpolation": "linear",
+      "delay_s": [
+        0.015,
+        0.0,
+        0.01,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "natural_freq_hz": [
+        13.84427455863427,
+        4.944083166316353,
+        11.352540388746057,
+        7.329750973207021,
+        7.329750973207021,
+        5.8896203664912035
+      ],
+      "damping_ratio": [
+        0.754518905619242,
+        0.3070799381118689,
+        0.6024955834975404,
+        0.46387174316427643,
+        0.46387174316427643,
+        0.4145145590902002
+      ],
+      "lag_s": [
+        0.03234802542047187,
+        0.019770415840828524,
+        0.026893161710259433,
+        0.020144608228878643,
+        0.020144608228878643,
+        0.022402816126522722
+      ],
+      "excited": [
+        true,
+        true,
+        true,
+        false,
+        true,
+        true
+      ],
+      "fit_rms_deg": [
+        0.060548202182428075,
+        0.07530683073427133,
+        0.13512369433599528,
+        0.05202536340012317,
+        0.06413559573084987,
+        0.04734310835668327
+      ],
+      "held_out_rms_deg": [
+        0.021765517023227494,
+        0.05527918735984649,
+        0.12769332331762118,
+        0.05218629697710059,
+        0.02555270254959152,
+        0.03810352287657084
+      ],
+      "fit_rms_total_deg": 0.0781632898694675,
+      "held_out_tool_error": {
+        "rms_m": 0.0010824609321949037,
+        "p95_m": 0.0016316147316134163,
+        "max_m": 0.0027010278205603687
+      }
+    },
+    {
+      "start": "desired",
+      "interpolation": "cubic",
+      "delay_s": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "natural_freq_hz": [
+        11.070229400535,
+        14.760305867379998,
+        11.86023895899492,
+        13.523670787032732,
+        14.12846478802119,
+        13.523670787032732
+      ],
+      "damping_ratio": [
+        2.3666423877307277,
+        2.3666423877307277,
+        2.3666423877307277,
+        2.3666423877307277,
+        2.3666423877307277,
+        2.3666423877307277
+      ],
+      "lag_s": [
+        0.06804968910941411,
+        0.0510372668320606,
+        0.063516904817923,
+        0.05570423008216336,
+        0.05331971168693496,
+        0.05570423008216336
+      ],
+      "excited": [
+        true,
+        true,
+        true,
+        false,
+        true,
+        true
+      ],
+      "fit_rms_deg": [
+        0.10040940027723695,
+        0.14895413873448346,
+        0.25244198977422383,
+        0.05205984438771431,
+        0.15409211478596715,
+        0.11060608475894011
+      ],
+      "held_out_rms_deg": [
+        0.038438426803827135,
+        0.09054539010123058,
+        0.15088521297033408,
+        0.052185569618386655,
+        0.06599802485906646,
+        0.04931554845303205
+      ],
+      "fit_rms_total_deg": 0.14982470564736758,
+      "held_out_tool_error": {
+        "rms_m": 0.001153473602164589,
+        "p95_m": 0.0017285782450369002,
+        "max_m": 0.00428941628456649
+      }
+    },
+    {
+      "start": "measured",
+      "interpolation": "linear",
+      "delay_s": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "natural_freq_hz": [
+        11.48631871043662,
+        11.621673475702057,
+        11.621673475702057,
+        11.621673475702057,
+        11.621673475702057,
+        11.621673475702057
+      ],
+      "damping_ratio": [
+        0.44679867355425784,
+        0.3,
+        0.41408875505677056,
+        0.31881407581088667,
+        0.3,
+        0.31881407581088667
+      ],
+      "lag_s": [
+        0.012381724598752523,
+        0.008216799934603957,
+        0.01134161485156902,
+        0.008732104924245714,
+        0.008216799934603957,
+        0.008732104924245714
+      ],
+      "excited": [
+        true,
+        true,
+        true,
+        false,
+        true,
+        true
+      ],
+      "fit_rms_deg": [
+        0.1043138068582654,
+        0.11936835271598606,
+        0.18939219947149527,
+        0.05202219711206987,
+        0.10108702231407019,
+        0.07947239017515731
+      ],
+      "held_out_rms_deg": [
+        0.03497410010014463,
+        0.06579395070026749,
+        0.1350746072090551,
+        0.052187639057868704,
+        0.03438503061682491,
+        0.04580095616146135
+      ],
+      "fit_rms_total_deg": 0.11564337063063537,
+      "held_out_tool_error": {
+        "rms_m": 0.0011296553943432532,
+        "p95_m": 0.0018444054967484277,
+        "max_m": 0.00302916718556278
+      }
+    },
+    {
+      "start": "measured",
+      "interpolation": "cubic",
+      "delay_s": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "natural_freq_hz": [
+        17.02881058311909,
+        25.543215874678634,
+        17.79035843849238,
+        25.543215874678634,
+        27.878945375414393,
+        27.878945375414393
+      ],
+      "damping_ratio": [
+        1.6904588483790914,
+        2.0369879804654816,
+        1.6904588483790914,
+        2.0369879804654816,
+        2.3666423877307277,
+        2.3666423877307277
+      ],
+      "lag_s": [
+        0.031598787302229245,
+        0.025384173057961704,
+        0.030246145151391915,
+        0.025384173057961704,
+        0.027021311564412256,
+        0.027021311564412256
+      ],
+      "excited": [
+        true,
+        true,
+        true,
+        false,
+        true,
+        true
+      ],
+      "fit_rms_deg": [
+        0.0714418011096283,
+        0.12042252761031845,
+        0.1912159601702799,
+        0.05205661188403125,
+        0.11613368159020694,
+        0.08066791477239857
+      ],
+      "held_out_rms_deg": [
+        0.023560499446044544,
+        0.07864747711137679,
+        0.13301702788315795,
+        0.05218349308533379,
+        0.050231308546176016,
+        0.04046040972177361
+      ],
+      "fit_rms_total_deg": 0.11465404109752292,
+      "held_out_tool_error": {
+        "rms_m": 0.0011000145322698225,
+        "p95_m": 0.0015333122920415771,
+        "max_m": 0.0035344902250124444
+      }
+    }
+  ],
+  "recordings": [
+    {
+      "name": "sysid_streaming_a",
+      "note": "streaming controller yaml",
+      "commands": 486,
+      "limit_counters": {
+        "clipped_commands": 62,
+        "step_clipped_commands": 62,
+        "lead_clipped_commands": 0,
+        "box_clipped_commands": 0,
+        "joint_capped_commands": 17,
+        "guard_blocks": 0,
+        "ik_rejections": 0,
+        "stale_stops": 0,
+        "watchdog_trips": 0
+      }
+    },
+    {
+      "name": "sysid_streaming_b",
+      "note": "streaming controller yaml",
+      "commands": 485,
+      "limit_counters": {
+        "clipped_commands": 67,
+        "step_clipped_commands": 67,
+        "lead_clipped_commands": 0,
+        "box_clipped_commands": 0,
+        "joint_capped_commands": 11,
+        "guard_blocks": 0,
+        "ik_rejections": 0,
+        "stale_stops": 0,
+        "watchdog_trips": 0
+      }
+    }
+  ],
+  "action_time_s": 0.2,
+  "gripper": {
+    "closing_speed": 1.5512,
+    "opening_speed": 1.5401,
+    "delay_s": 0.0415,
+    "moves": 23,
+    "closed_reading": 0.8306,
+    "reading_on_object": 0.5869,
+    "reading_on_object_all": [
+      0.5991,
+      0.608,
+      0.6107,
+      0.5701,
+      0.5745,
+      0.5748
+    ],
+    "closing_profile": {
+      "t_s": [
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.75,
+        1.0,
+        1.5,
+        2.0,
+        2.5
+      ],
+      "reading": [
+        0.0953,
+        0.2338,
+        0.3999,
+        0.5348,
+        0.6925,
+        0.8302,
+        0.8305,
+        0.8305,
+        0.8306,
+        0.8303
+      ]
+    }
+  },
+  "validation": [
+    {
+      "name": "replay_streaming_0",
+      "kind": "replay",
+      "commands": 64,
+      "rms_m": 0.0014250704811431608,
+      "p95_m": 0.0023820007675806006,
+      "max_m": 0.00294237050205181,
+      "passes_gate": true,
+      "limit_counters": {
+        "clipped_commands": 45,
+        "step_clipped_commands": 44,
+        "lead_clipped_commands": 2,
+        "box_clipped_commands": 2,
+        "joint_capped_commands": 18,
+        "guard_blocks": 0,
+        "ik_rejections": 0,
+        "stale_stops": 0,
+        "watchdog_trips": 0
+      }
+    },
+    {
+      "name": "replay_streaming_1",
+      "kind": "replay",
+      "commands": 66,
+      "rms_m": 0.0015061530054333505,
+      "p95_m": 0.002377292884201377,
+      "max_m": 0.0028929470692502144,
+      "passes_gate": true,
+      "limit_counters": {
+        "clipped_commands": 47,
+        "step_clipped_commands": 47,
+        "lead_clipped_commands": 0,
+        "box_clipped_commands": 2,
+        "joint_capped_commands": 2,
+        "guard_blocks": 0,
+        "ik_rejections": 0,
+        "stale_stops": 0,
+        "watchdog_trips": 0
+      }
+    },
+    {
+      "name": "replay_streaming_2",
+      "kind": "replay",
+      "commands": 65,
+      "rms_m": 0.0014734387609847623,
+      "p95_m": 0.002268515824820525,
+      "max_m": 0.002588578480825667,
+      "passes_gate": true,
+      "limit_counters": {
+        "clipped_commands": 45,
+        "step_clipped_commands": 44,
+        "lead_clipped_commands": 0,
+        "box_clipped_commands": 2,
+        "joint_capped_commands": 0,
+        "guard_blocks": 0,
+        "ik_rejections": 0,
+        "stale_stops": 0,
+        "watchdog_trips": 0
+      }
+    },
+    {
+      "name": "replay_streaming_3",
+      "kind": "replay",
+      "commands": 62,
+      "rms_m": 0.0013905584235038584,
+      "p95_m": 0.002039303656001816,
+      "max_m": 0.0030593107333920476,
+      "passes_gate": true,
+      "limit_counters": {
+        "clipped_commands": 43,
+        "step_clipped_commands": 43,
+        "lead_clipped_commands": 0,
+        "box_clipped_commands": 2,
+        "joint_capped_commands": 1,
+        "guard_blocks": 0,
+        "ik_rejections": 0,
+        "stale_stops": 0,
+        "watchdog_trips": 0
+      }
+    },
+    {
+      "name": "replay_streaming_4",
+      "kind": "replay",
+      "commands": 63,
+      "rms_m": 0.0014423299560300975,
+      "p95_m": 0.0022807081291906376,
+      "max_m": 0.0029344918298825975,
+      "passes_gate": true,
+      "limit_counters": {
+        "clipped_commands": 44,
+        "step_clipped_commands": 44,
+        "lead_clipped_commands": 0,
+        "box_clipped_commands": 1,
+        "joint_capped_commands": 3,
+        "guard_blocks": 0,
+        "ik_rejections": 0,
+        "stale_stops": 0,
+        "watchdog_trips": 0
+      }
+    }
+  ],
+  "joint_states": {
+    "rate_hz": [
+      249.2,
+      249.2
+    ],
+    "has_velocities": [
+      true,
+      true
+    ]
+  }
+}
