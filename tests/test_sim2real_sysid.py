@@ -26,7 +26,7 @@ def test_plan_stays_within_reach_starts_upward_and_returns():
 
 
 def make_recording(urdf_path, kinematics, tmp_path, trajectory, actuator, period=0.05, plan=None, record_kw=None,
-                   backend_kw=None, **kw):
+                   backend_kw=None, after=None, **kw):
     """At 20 Hz with matching limits, to halve the test's wall time; the plan is the same."""
     cfg = Gen3LiteHilFakeConfig(urdf_path=urdf_path, calibration_dir=tmp_path, reset_joint_positions=TOP_DOWN,
                                 control_period_s=period, max_obs_age_s=5.0, home_speed=30.0, **kw)
@@ -37,8 +37,11 @@ def make_recording(urdf_path, kinematics, tmp_path, trajectory, actuator, period
     robot = Gen3LiteHil(cfg, backend=backend, kinematics=kinematics)
     robot.connect()
     try:
-        return record(robot, plan if plan is not None else excitation_plan(reach_steps=4, pause=5, random_steps=50),
-                      note="rehearsal", settle_s=0.4, **record_kw)
+        rec = record(robot, plan if plan is not None else excitation_plan(reach_steps=4, pause=5, random_steps=50),
+                     note="rehearsal", settle_s=0.4, **record_kw)
+        if after is not None:
+            after(robot)
+        return rec
     finally:
         robot.disconnect()
 
@@ -178,3 +181,50 @@ def test_the_recorder_config_covers_the_task_and_the_replays_exist():
     for f in files:
         plan = compose_plan(load_plan_file(f), cfg.control_period_s)
         assert plan.shape[1] == 4 and 30 <= len(plan) <= 150 and np.abs(plan[:, :3]).max() <= 1.0
+
+
+def test_the_recorder_ends_at_the_reset_pose(urdf_path, kinematics, tmp_path):
+    """The plan undoes the steps it commanded, and the robot class shortens some of them
+    on a lagging arm, so the plan ends away from where it started (2 to 3 cm on the real
+    arm, 9 Dec 2026: the table was nearly marked in the wrong place). The recorder then
+    drives back to the reset pose; the recording itself does not include that move."""
+    ends = {}
+
+    def tool_from_reset(key):
+        def measure(robot):
+            obs = robot.get_observation()
+            ends[key] = np.linalg.norm(np.array([obs["ee.x"], obs["ee.y"], obs["ee.z"]]) - kinematics.fk(TOP_DOWN)[0])
+        return measure
+
+    plan = excitation_plan(reach_steps=4, pause=2, random_steps=40)
+    arm = (("measured", "linear"), ActuatorConfig(0.03, 5.0, 0.8))
+    left = make_recording(urdf_path, kinematics, tmp_path, *arm, plan=plan, record_kw={"return_to_reset": False}, after=tool_from_reset("left"))
+    back = make_recording(urdf_path, kinematics, tmp_path, *arm, plan=plan, after=tool_from_reset("back"))
+    # Measured the moment the homing move reports done: within its joint tolerance, still settling.
+    assert ends["left"] > 0.01 and ends["back"] < 0.005
+    assert len(back["cmd_t"]) == len(left["cmd_t"])  # the return move is not part of the recording
+
+
+def test_a_return_move_that_fails_does_not_lose_the_recording(urdf_path, kinematics, tmp_path, monkeypatch):
+    """The recording is complete before the arm goes back. If the way back is blocked the
+    data is still returned, and says the arm is not at the reset pose."""
+    import sim2real_gen3_lite.sysid.record as recorder
+    from sim2real_gen3_lite.route import RouteBlocked
+
+    drive, calls = recorder.go_to_reset, []
+
+    def blocked_on_the_way_back(robot, reset, via=None):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RouteBlocked("blocked on the way back")
+        return drive(robot, reset, via)
+
+    monkeypatch.setattr(recorder, "go_to_reset", blocked_on_the_way_back)
+    rec = make_recording(urdf_path, kinematics, tmp_path, ("measured", "linear"), ActuatorConfig(0.03, 5.0, 0.8),
+                         plan=excitation_plan(reach_steps=4, pause=2, random_steps=10))
+    assert len(calls) == 2 and len(rec["cmd_t"]) > 10 and len(rec["state_t"]) > 100
+    assert "RouteBlocked: blocked on the way back" in json.loads(rec["meta"])["return_to_reset_error"]
+    monkeypatch.setattr(recorder, "go_to_reset", drive)
+    clean = make_recording(urdf_path, kinematics, tmp_path, ("measured", "linear"), ActuatorConfig(0.03, 5.0, 0.8),
+                           plan=excitation_plan(reach_steps=4, pause=2, random_steps=10))
+    assert json.loads(clean["meta"])["return_to_reset_error"] == ""

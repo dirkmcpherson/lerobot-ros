@@ -52,7 +52,10 @@ class ScriptedPickPlace:
 
         target, g = fc.clone(), torch.zeros(env.num_envs, device=env.device)  # default: stay
         place_obj_z = top[:, 2] + assets.OBJECT_HEIGHT / 2 + 0.004
-        carry_z = place_obj_z + self.grasp_dz + self.carry_clearance
+        # Where the fingertips are relative to the cylinder's centre while it is held.
+        # Not zero: the tips swing down as the fingers close, further on a thinner cylinder.
+        hold_dz = fc[:, 2] - obj[:, 2]
+        carry_z = place_obj_z + hold_dz + self.carry_clearance
         to_place = (obj[:, :2] - top[:, :2]).norm(dim=-1)
 
         # --- holding: lift, carry, lower, open
@@ -64,10 +67,10 @@ class ScriptedPickPlace:
         target[carry, :2] = (top[:, :2] + fc[:, :2] - obj[:, :2])[carry]
         target[carry, 2] = carry_z[carry]
         target[lower, :2] = (top[:, :2] + fc[:, :2] - obj[:, :2])[lower]
-        target[lower, 2] = (place_obj_z + self.grasp_dz)[lower]
+        target[lower, 2] = (place_obj_z + hold_dz)[lower]
         self.dwelt = torch.where(release, self.dwelt + 1, torch.zeros_like(self.dwelt))
         dwell = release & (self.dwelt <= self.release_dwell)
-        target[dwell, 2] = (top[:, 2] + assets.OBJECT_HEIGHT / 2 + self.grasp_dz)[dwell]
+        target[dwell, 2] = (top[:, 2] + assets.OBJECT_HEIGHT / 2 + hold_dz)[dwell]
         g[lift | carry | lower | dwell] = -1.0
         g[release & ~dwell] = 1.0
 

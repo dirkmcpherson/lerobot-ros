@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING
 
 import torch
 from mjlab.managers.action_manager import ActionTerm, ActionTermCfg
+from mjlab.utils.buffers import DelayBuffer
+from mjlab.utils.lab_api.math import sample_uniform
 
 from sim2real_gen3_lite.control_model import (
     GRIPPER_CLOSE,
@@ -48,6 +50,17 @@ class EeDeltaActionCfg(ActionTermCfg):
     # control period (seconds). On the real arm a command sent early is shortened.
     period_jitter_s: float = 0.0
     gripper_threshold: float = 0.33
+    # A constant added to each joint's target, drawn per joint and episode from +- this
+    # (rad). The real arm settles up to 0.1 degree from its command (1 mm at the tool).
+    command_bias_rad: float = 0.0
+    # What the driver reports at the two ends of the gripper's travel
+    # (``assets.gripper_reading``), drawn per episode from these ranges.
+    gripper_open_rest: tuple[float, float] = (assets.GRIPPER_OPEN_REST, assets.GRIPPER_OPEN_REST)
+    gripper_closed_stop: tuple[float, float] = (assets.GRIPPER_CLOSED_STOP, assets.GRIPPER_CLOSED_STOP)
+    # Where the policy is told the object is, minus where it is: a constant per episode,
+    # x and y each drawn from +- this (m). On the real arm the object stands on a mark,
+    # placed by hand.
+    object_position_bias_m: float = 0.0
 
     def build(self, env: ManagerBasedRlEnv) -> EeDeltaAction:
         return EeDeltaAction(self, env)
@@ -65,16 +78,21 @@ class EeDeltaAction(ActionTerm):
         self.traj = TrajectoryController(cfg.trajectory, n, len(assets.ARM_JOINTS), device=dev, dtype=torch.float32)
         self._physics_dt = env.cfg.sim.mujoco.timestep
         self._period = cfg.command.limits.control_period_s
-        max_delay = int(round(cfg.delay_range_s[1] / self._physics_dt))
-        self._buf = torch.zeros(max_delay + 1, n, len(assets.ARM_JOINTS), device=dev)  # newest first
-        self._delay_steps = torch.zeros(n, dtype=torch.long, device=dev)
+        # The controller's desired state on its way to the joint loop: each environment
+        # reads it a fixed number of physics steps late (set per episode in _sync).
+        self._delayed = DelayBuffer(min_lag=0, max_lag=int(round(cfg.delay_range_s[1] / self._physics_dt)), batch_size=n, device=dev)
         self._raw = torch.zeros(n, 4, device=dev)
         self._needs_sync = torch.ones(n, dtype=torch.bool, device=dev)
         self.gripper_command = torch.full((n,), cfg.command.gripper_open_position, device=dev)  # driver units
         self.gripper_code = torch.full((n,), float(GRIPPER_STAY), device=dev)
         self._applied = torch.zeros(n, 3, device=dev)
         self._start_closed = torch.zeros(n, dtype=torch.bool, device=dev)
+        self._bias = torch.zeros(n, len(assets.ARM_JOINTS), device=dev)
+        self._open_rest = torch.full((n,), cfg.gripper_open_rest[0], device=dev)
+        self._closed_stop = torch.full((n,), cfg.gripper_closed_stop[0], device=dev)
+        self.object_bias = torch.zeros(n, 3, device=dev)
         self.last: CommandOutput | None = None
+        self._draw(torch.arange(n, device=dev))
 
     # ------------------------------------------------------------------ what other terms read
 
@@ -90,8 +108,9 @@ class EeDeltaAction(ActionTerm):
         return self._entity.data.joint_pos[:, self._arm_ids]
 
     def gripper_position(self) -> torch.Tensor:
-        """Measured gripper joint in the driver's convention (0 open .. 0.85 closed)."""
-        return assets.GRIPPER_MODEL_OPEN - self._entity.data.joint_pos[:, self._finger_ids[0]]
+        """The gripper as the real driver would report it (about 0 open .. 0.85 closed)."""
+        value = assets.GRIPPER_MODEL_OPEN - self._entity.data.joint_pos[:, self._finger_ids[0]]
+        return assets.gripper_reading(value, self._open_rest, self._closed_stop)
 
     def applied_action(self) -> torch.Tensor:
         """The previous step's applied x, y, z; zero at the start of an episode, as on the robot."""
@@ -105,17 +124,29 @@ class EeDeltaAction(ActionTerm):
 
     # ------------------------------------------------------------------ ActionTerm
 
+    def _draw(self, ids: torch.Tensor) -> None:
+        """This episode's values of what is randomized per episode."""
+        def uniform(lo: float, hi: float, *shape: int) -> torch.Tensor:
+            return sample_uniform(lo, hi, (len(ids), *shape), self.device)
+
+        cfg = self.cfg
+        self._bias[ids] = uniform(-cfg.command_bias_rad, cfg.command_bias_rad, len(assets.ARM_JOINTS))
+        self._open_rest[ids] = uniform(*cfg.gripper_open_rest)
+        self._closed_stop[ids] = uniform(*cfg.gripper_closed_stop)
+        self.object_bias[ids, :2] = uniform(-cfg.object_position_bias_m, cfg.object_position_bias_m, 2)
+
     def _sync(self) -> None:
         """Environments just reset: the controller holds the arm where the reset put it."""
         ids = self._needs_sync.nonzero().squeeze(-1)
         if len(ids) == 0:
             return
-        q = self.arm_joints()[ids]
-        self.traj.reset(q, ids)
-        self._buf[:, ids] = q
-        lo, hi = self.cfg.delay_range_s
-        delay = lo + (hi - lo) * torch.rand(len(ids), device=self.device)
-        self._delay_steps[ids] = torch.round(delay / self._physics_dt).long()
+        q = self.arm_joints()
+        self.traj.reset(q[ids], ids)
+        if not self._delayed.is_initialized:
+            self._delayed.append(q)
+        self._delayed.backfill(q, ids)  # nothing older than the reset is on its way
+        delay = sample_uniform(*self.cfg.delay_range_s, (len(ids),), self.device)
+        self._delayed.set_lags(torch.round(delay / self._physics_dt).long(), ids)
         self.gripper_command[ids] = self._gripper_for_path()[ids].clamp(
             self.cfg.command.gripper_open_position, self.cfg.command.gripper_close_position)
         self._needs_sync[ids] = False
@@ -135,7 +166,7 @@ class EeDeltaAction(ActionTerm):
         self.gripper_code = code
         dt: torch.Tensor | float = self._period
         if self.cfg.period_jitter_s > 0:
-            dt = self._period + self.cfg.period_jitter_s * (2 * torch.rand(self.num_envs, device=self.device) - 1)
+            dt = self._period + sample_uniform(-self.cfg.period_jitter_s, self.cfg.period_jitter_s, (self.num_envs,), self.device)
         q = self.arm_joints()
         self.last = self.path.step(actions[:, :3], code, q, self._gripper_for_path(), dt)
         self._start_closed[:] = False
@@ -146,9 +177,8 @@ class EeDeltaAction(ActionTerm):
 
     def apply_actions(self) -> None:
         desired, _ = self.traj.advance(self._physics_dt)
-        self._buf = torch.roll(self._buf, 1, dims=0)
-        self._buf[0] = desired
-        target = self._buf[self._delay_steps, torch.arange(self.num_envs, device=self.device)]
+        self._delayed.append(desired)
+        target = self._delayed.peek() + self._bias  # peek: compute() would draw new delays
         self._entity.set_joint_position_target(target, joint_ids=self._arm_ids)
         fingers = torch.stack(assets.driver_to_model_gripper(self.gripper_command), dim=-1)
         self._entity.set_joint_position_target(fingers, joint_ids=self._finger_ids)
@@ -161,3 +191,4 @@ class EeDeltaAction(ActionTerm):
         self.gripper_code[env_ids] = float(GRIPPER_STAY)  # ...and "stay" as the previous gripper command
         self.path.reset(env_ids)
         self._needs_sync[env_ids] = True
+        self._draw(env_ids)

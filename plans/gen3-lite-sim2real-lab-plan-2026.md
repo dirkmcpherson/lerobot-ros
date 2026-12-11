@@ -12,6 +12,27 @@ Read for this: the code and docs on `hil_serl_ros2` (`gen3_lite_hil.py`, `ee_del
 - Nothing goes to hardware until it passes gates in sim, including running through the real `Gen3LiteHil` class in the Genesis backend.
 - Success thresholds are fixed before the run. 50 real trials for the main arm; a real-demo hedge is planned, not improvised.
 
+## Status after the first session on the arm (10 Dec 2026)
+
+The real-to-sim session ran on 9 Dec 2026 (`docs/GEN3_LITE_REAL2SIM_RESULTS.md`). What changed since the table below; details and commands are in `docs/GEN3_LITE_SIM2REAL.md`.
+
+| Gate | Result |
+|---|---|
+| G0 | Done. `gen3_lite_hil` runs on the arm |
+| G3 | Passes under the streaming controller yaml (95th percentile tool error 1.6 mm held out, 2.0 to 2.4 mm on teacher replays), fails under the stock yaml on a constant settled offset. The arm runs the streaming yaml from here on. Real gripper: 1.52 units/s at a constant rate |
+| G3, training simulator | The mjlab scene's arm and gripper are fitted to the same recordings: 2.0 to 2.3 mm on the replays, gripper 1.50 units/s, reading on the cylinder 0.571 against 0.570 to 0.575 measured. The scene has the lab's 5.08 by 8.6 cm cylinder |
+| G4 | Passed with randomization around the measured values. Run 6, iteration 300: 256 of 256 in the calibrated scene, 255 of 256 under the training randomization, 256 of 256 at each extreme of arm lag, gripper speed, mass and friction. Guard replay 0 of 60,900 |
+| G6 | Not repeated. The Genesis scene is not calibrated to the arm; it is a second opinion now, and replays on the arm take its place for the state teacher |
+| G7, G8 | Prepared: `docs/GEN3_LITE_ARM_SESSION_2.md`. Rehearsed in simulation with the teacher fed as it will be on the arm (object position from the known start and the gripper, not from the simulator): 255 of 256 with the cylinder up to 8 mm off its mark |
+
+Found on the way:
+
+10. **The straight joint path from Kinova's home to the task's reset pose leaves the guard box**, and the guarded move finds out halfway. Every entry point now checks its route against the guard before commanding it and goes through a folded intermediate pose when needed. The real-arm configurations no longer move the arm on connect, and the policy runner makes every check before it connects.
+11. **The table is 3.7 cm below the arm's base.** The scene keeps the table level with the base; on the bench the cylinder and shelf stand on a riser. The tool box's floor and the guard's table plane leave too little finger on the cylinder otherwise.
+12. **The stand-in for perception in arm R0 was the weakest part.** The teacher closes the gripper while still moving and pushes the cylinder 1.5 to 3 cm along the table; the known-start tracker assumed the cylinder stayed on its mark until the gripper stalled, and at iteration 200 the rehearsal scored 80% under randomization against 99% with the true position. The tracker now places a held cylinder where the policy carries it in simulation (recorded in the contract): 93% for that checkpoint, and 255 of 256 for the exported iteration 300. R0's result is bounded by this tracker and by how well the marks are placed, not only by dynamics.
+13. **The 20-mark evaluation grid cannot be drawn** for a 5 cm cylinder on a 3 cm pitch. The arm run uses five marks (corners and middle), four episodes each, placed by the arm itself (`sim2real_gen3_lite.marks`).
+14. **The arm is out of reach for a while (11 Dec 2026)**, so the simulation-only question comes first. The reset bank (four families, with the Reaching family), Success Guided Sampling written from the paper and checked against its project page's weight table, the three arms and the checkpoint comparison are built and tested; the nine runs are not started. The teacher exported for the arm solves every table, in-hand and on-shelf start of the bank but 67% of the reaching starts, so T1 measured from reaching starts has headroom and the comparison need not wait for T2. Details: `docs/GEN3_LITE_SIM2REAL.md`, section 6.
+
 ## Status after the first implementation pass (8 Dec 2026)
 
 Branch `sim2real_gen3_lite`. How to run each piece is in `docs/GEN3_LITE_SIM2REAL.md`. All of this is hardware-free work on the workstation; nothing has touched the arm.

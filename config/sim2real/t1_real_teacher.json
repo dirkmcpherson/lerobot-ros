@@ -1,10 +1,13 @@
 {
   "robot": {
     "type": "gen3_lite_hil",
+    "home_on_connect": false,
     "reset_joint_positions": [0.323, -0.356, 1.508, 1.571, 1.278, -0.201],
     "ee_bounds_min": [0.24, 0.04, 0.05],
     "ee_bounds_max": [0.40, 0.28, 0.24],
     "use_gripper": true
   },
-  "runner": {"episodes": 20, "success": "operator", "privileged": "known_start", "prompt_object_placement": true}
+  "runner": {"episodes": 20, "success": "operator", "privileged": "known_start", "prompt_object_placement": true,
+             "marks": [0, 3, 16, 19, 9],
+             "reset_via": [0.7, 0.55, 2.3, 0.0, 0.0, 0.0]}
 }

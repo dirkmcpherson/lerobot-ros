@@ -11,6 +11,7 @@ import json
 
 import torch
 from mjlab.envs import ManagerBasedRlEnv
+from mjlab.utils.lab_api.math import sample_uniform
 
 from . import assets, t1
 
@@ -25,15 +26,15 @@ def run(shape: str, physics_dt: float, where: str, num_envs: int = 64, seconds: 
     pose[:, 3] = 1.0
     if where == "shelf":
         top = t1.shelf_top_center(env)
-        pose[:, :2] = top[:, :2] + 0.02 * (2 * torch.rand(num_envs, 2, device=device) - 1)
+        pose[:, :2] = top[:, :2] + sample_uniform(-0.02, 0.02, (num_envs, 2), device)
         pose[:, 2] = top[:, 2] + assets.OBJECT_HEIGHT / 2 + 0.001
     else:
-        pose[:, 0] = 0.26 + 0.12 * torch.rand(num_envs, device=device)
-        pose[:, 1] = 0.06 + 0.08 * torch.rand(num_envs, device=device)
+        pose[:, 0] = sample_uniform(0.26, 0.38, (num_envs,), device)
+        pose[:, 1] = sample_uniform(0.06, 0.14, (num_envs,), device)
         pose[:, 2] = assets.OBJECT_HEIGHT / 2 + 0.001
     obj.write_root_link_pose_to_sim(pose)
     knock = torch.zeros(num_envs, 6, device=device)
-    knock[:, :2] = 0.03 * (2 * torch.rand(num_envs, 2, device=device) - 1)  # up to 3 cm/s sideways
+    knock[:, :2] = sample_uniform(-0.03, 0.03, (num_envs, 2), device)  # up to 3 cm/s sideways
     obj.write_root_link_velocity_to_sim(knock)
     zero = torch.zeros(num_envs, 4, device=device)
     steps = int(seconds / t1.CONTROL_PERIOD)

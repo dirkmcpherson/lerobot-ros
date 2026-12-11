@@ -41,10 +41,16 @@ Three more kinds of recording, all through the same guarded path:
   first. The fit reports the reading the gripper stops at.
 * A replay. ``--plan_file=config/sim2real/replay/t1_teacher_0.npz`` drives a recorded
   action sequence (a simulated teacher's) instead of the excitation plan, in an EMPTY
-  workspace: no cylinder, no shelf. Give these to the fit with ``--validate``.
+  workspace: no cylinder, no shelf. Give these to the fit with ``--validate``. The same
+  sequence with the cylinder on the mark it started from and the shelf in place is the
+  open-loop contact test of ``docs/GEN3_LITE_ARM_SESSION_2.md``.
+
+Every recording starts with a checked move to the reset pose (``route.py``) and ends
+with one, so the arm is at the reset pose when the command returns.
 """
 
 import json
+import logging
 import sys
 import threading
 import time
@@ -55,6 +61,11 @@ import numpy as np
 from lerobot.configs import parser
 from lerobot.robots import RobotConfig, make_robot_from_config
 from lerobot.utils.robot_utils import precise_sleep
+
+from ..route import go_to_reset, require_no_homing_on_connect
+
+logger = logging.getLogger(__name__)
+from .recording import load  # noqa: F401  (kept importable from here)
 
 AXES = ("delta_x", "delta_y", "delta_z")
 
@@ -193,7 +204,8 @@ class StateSampler:
 
 
 def record(robot, plan: np.ndarray, note: str = "", settle_s: float = 1.0, clock=time.monotonic,
-           gripper_cycles: int = 0, gripper_hold_s: float = 3.0, kind: str = "excitation", descend_m: float = 0.0) -> dict:
+           gripper_cycles: int = 0, gripper_hold_s: float = 3.0, kind: str = "excitation", descend_m: float = 0.0,
+           reset_via=None, return_to_reset: bool = True) -> dict:
     """Drive ``plan`` through a connected ``Gen3LiteHil`` and return the recording.
 
     ``plan`` is (K, 3), or (K, 4) with gripper codes; it may be empty. Then, with
@@ -203,7 +215,13 @@ def record(robot, plan: np.ndarray, note: str = "", settle_s: float = 1.0, clock
 
     The descent counts the distance the robot class applied, not the commands sent:
     the class shortens a command when the arm lags behind (12 full steps moved a lagging
-    arm 7.7 cm in rehearsal), so commands are sent until the distance is covered."""
+    arm 7.7 cm in rehearsal), so commands are sent until the distance is covered.
+
+    The arm starts at the configuration's reset pose and, with ``return_to_reset``, is
+    driven back to it once the recording is over (the plan itself ends 2 to 3 cm away:
+    it undoes commanded steps, and the robot class shortens some). Both moves are checked
+    against the workspace guard first and go through ``reset_via`` if the straight path
+    is blocked (``route.py``)."""
     cfg = robot.config
     iface = cfg.ros2_interface
     arm = list(iface.arm_joint_names)
@@ -228,7 +246,7 @@ def record(robot, plan: np.ndarray, note: str = "", settle_s: float = 1.0, clock
 
     reset = cfg.reset_joint_positions
     if reset is not None:
-        robot.go_home(list(reset))
+        go_to_reset(robot, reset, reset_via)
     time.sleep(settle_s)
     applied, act_t, sent = [], [], []
     descended_m = 0.0
@@ -293,6 +311,19 @@ def record(robot, plan: np.ndarray, note: str = "", settle_s: float = 1.0, clock
     finally:
         backend.send_action = original
         robot.hold("recording done")
+    counters = dict(robot.counters())
+    return_error = ""
+    if reset is not None and return_to_reset:
+        # The recording is complete: a return move that fails (or is interrupted) must not lose it.
+        try:
+            go_to_reset(robot, reset, reset_via)
+        except (Exception, KeyboardInterrupt) as e:
+            return_error = f"{type(e).__name__}: {e}"
+            logger.error(f"The recording is complete, but the return to the reset pose failed: {return_error}")
+            try:
+                robot.hold("return to reset failed")
+            except Exception as hold_error:
+                logger.error(f"Hold failed: {hold_error}")
     if sampler.errors:
         raise RuntimeError(f"joint-state sampling failed {len(sampler.errors)} or more times; first: {sampler.errors[0]}. "
                            "The recording is not usable.")
@@ -305,8 +336,10 @@ def record(robot, plan: np.ndarray, note: str = "", settle_s: float = 1.0, clock
         "note": note, "robot_type": str(getattr(cfg, "type", "")), "arm_joints": arm, "control_period_s": period,
         "action_time_s": goal_time_s(cfg), "stream_velocities": bool(getattr(cfg, "stream_velocities", False)),
         "ee_step_size_m": cfg.ee_step_size_m,
-        "reset_joint_positions": None if reset is None else list(reset), "counters": dict(robot.counters()),
+        "reset_joint_positions": None if reset is None else list(reset), "counters": counters,
         "recorded": time.strftime("%Y-%m-%dT%H:%M:%S"), "urdf_path": cfg.urdf_path,
+        # Empty when the arm is back at the reset pose (or was not asked to go); otherwise why it is not.
+        "return_to_reset_error": return_error,
     }
     return {
         "cmd_t": np.array(cmd_t) - t0, "cmd_q": np.array(cmd_q), "cmd_gripper": np.array(cmd_g),
@@ -322,11 +355,6 @@ def save(path: str | Path, recording: dict) -> None:
     np.savez_compressed(path, **recording)
 
 
-def load(path: str | Path) -> dict:
-    with np.load(path, allow_pickle=False) as f:
-        rec = {k: f[k] for k in f.files}
-    rec["meta"] = json.loads(str(rec["meta"]))
-    return rec
 
 
 def rehearsal_robot(robot_cfg, response: str):
@@ -373,6 +401,9 @@ class RecordConfig:
     descend_cm: float = 0.0
     # Drive this recorded action sequence instead of the excitation plan (see the docstring).
     plan_file: str = ""
+    # Joint pose to go through when the workspace guard blocks the straight joint path
+    # to the reset pose (route.py). For T1: t1_task.RESET_VIA, set in config/sim2real/t1_sysid.json.
+    reset_via: list[float] | None = None
 
 
 def main() -> None:
@@ -388,6 +419,7 @@ def main() -> None:
         if not hasattr(cfg.robot, "ee_limits"):
             raise SystemExit("Needs --robot.type=gen3_lite_hil (or gen3_lite_hil_fake).")
         require_motion_confirmation(cfg.robot, run_settings)
+        require_no_homing_on_connect(cfg.robot)
         period = cfg.robot.control_period_s
         step_cm = full_step_m(cfg.robot) * 100
         cycles = cfg.gripper_cycles if cfg.robot.use_gripper else 0
@@ -396,7 +428,8 @@ def main() -> None:
             if descend_m:
                 raise SystemExit("--plan_file replays a sequence as it is: do not combine it with --descend_cm.")
             plan, kind, cycles = load_plan_file(cfg.plan_file), "replay", 0
-            what = f"replay of {cfg.plan_file} (EMPTY workspace: no cylinder, no shelf)"
+            what = (f"replay of {cfg.plan_file}, open loop (workspace EMPTY, or the cylinder on this sequence's mark and "
+                    "the shelf in place: whichever the session's step says)")
         else:
             if descend_m and not cycles:
                 raise SystemExit("--descend_cm is for closing on an object: it needs --robot.use_gripper=true and gripper_cycles > 0.")
@@ -425,7 +458,7 @@ def main() -> None:
         robot.connect()
         try:
             rec = record(robot, plan, cfg.note or (f"rehearsal {cfg.rehearse}" if cfg.rehearse else ""), kind=kind,
-                         gripper_cycles=cycles, gripper_hold_s=cfg.gripper_hold_s, descend_m=descend_m)
+                         gripper_cycles=cycles, gripper_hold_s=cfg.gripper_hold_s, descend_m=descend_m, reset_via=cfg.reset_via)
         finally:
             robot.disconnect()
         save(cfg.out, rec)
@@ -438,6 +471,8 @@ def main() -> None:
         clipped = {k: v for k, v in meta["counters"].items() if v and k in ("box_clipped_commands", "guard_blocks", "ik_rejections", "stale_stops")}
         if clipped:
             print(f"NOTE: a limit acted during the recording ({clipped}). Check the tool box against the plan before relying on it.")
+        if meta["return_to_reset_error"]:
+            raise SystemExit(f"The recording is saved, but THE ARM IS NOT AT THE RESET POSE: {meta['return_to_reset_error']}")
 
     cli()
 

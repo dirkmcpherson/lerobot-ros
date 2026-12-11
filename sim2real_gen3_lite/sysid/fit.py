@@ -39,7 +39,7 @@ from ..control_model.trajectory import (
     TrajectoryConfig,
     TrajectoryController,
 )
-from .record import load
+from .recording import load
 
 F64 = torch.float64
 GATE_TOOL_ERROR_M = 0.005

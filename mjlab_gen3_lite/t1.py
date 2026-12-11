@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +20,8 @@ from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
 from mjlab.envs.mdp import terminations as base_terminations
+from mjlab.envs.mdp.events import resolve_env_ids
+from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.managers.metrics_manager import MetricsTermCfg
@@ -28,14 +31,16 @@ from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.scene import SceneCfg
 from mjlab.sim import MujocoCfg, SimulationCfg
 from mjlab.terrains import TerrainEntityCfg
+from mjlab.utils.lab_api.math import random_yaw_orientation, sample_uniform
 from mjlab.utils.noise import UniformNoiseCfg as Unoise
 
 from sim2real_gen3_lite import t1_task
-from sim2real_gen3_lite.control_model import CommandPathConfig, TrajectoryConfig
+from sim2real_gen3_lite.control_model import GRIPPER_STAY, CommandPathConfig, TrajectoryConfig
 from sim2real_gen3_lite.t1_task import CONTROL_PERIOD, TOP_DOWN
 
 from . import assets
 from .actions import EeDeltaAction, EeDeltaActionCfg
+from .bank import FAMILIES, Bank, BankConfig
 
 URDF = str(Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "gen3_lite.urdf")
 
@@ -46,7 +51,7 @@ RESET_STATES_FILE = Path(__file__).parent / "t1_reset_states.npz"
 @dataclass
 class T1Options:
     num_envs: int = 1024
-    physics_dt: float = 0.0025
+    physics_dt: float = assets.PHYSICS_DT
     episode_s: float = t1_task.EPISODE_S
     # Object start region on the table (centre of the cylinder), clear of the shelf.
     start_x: tuple[float, float] = t1_task.START_X
@@ -65,13 +70,31 @@ class T1Options:
     # from the file written by ``mjlab_gen3_lite.reset_states``. Zero: every episode
     # starts with the cylinder on the table, as an evaluation must.
     reset_state_fraction: float = 0.0
-    # Gripper speed: the finger joints' damping is scaled by a factor drawn log-uniformly
-    # from this range at every reset. The fingers close at their force limit over their
-    # damping, so 1.0 is the restock model's 0.40 driver units per second and 0.2 is
-    # five times that. The real gripper's speed is unmeasured (gate G7); a teacher
+    # The ranges below are drawn per episode around the calibration in assets.py, which
+    # is the real arm as recorded on 9 Dec 2026. (1.0, 1.0) and the defaults: exactly that.
+    #
+    # Arm speed: every arm joint's damping, which sets its lag behind a moving command
+    # (20 to 32 ms as calibrated), times one factor drawn log-uniformly.
+    arm_damping_scale: tuple[float, float] = (1.0, 1.0)
+    # Each joint settles this far (rad, +-) from its command; the real arm: up to 0.1 degree.
+    command_bias_rad: float = 0.0
+    # Gripper speed: the fingers close at their force limit over their damping (1.5
+    # driver units/s as calibrated), so a factor of 0.75 is a third faster. A teacher
     # trained at one speed timed its close to it and failed at another (gate G6).
     gripper_damping_scale: tuple[float, float] = (1.0, 1.0)
+    # What the driver reports with the gripper open and closed on nothing (assets.gripper_reading).
+    gripper_open_rest: tuple[float, float] = (assets.GRIPPER_OPEN_REST, assets.GRIPPER_OPEN_REST)
+    gripper_closed_stop: tuple[float, float] = (assets.GRIPPER_CLOSED_STOP, assets.GRIPPER_CLOSED_STOP)
+    # The cylinder's mass (it has not been weighed) and the finger pads' friction, as factors.
+    object_mass_scale: tuple[float, float] = (1.0, 1.0)
+    finger_friction_scale: tuple[float, float] = (1.0, 1.0)
+    # The teacher is told the object is this far (m, x and y, +-) from where it is, the
+    # same all episode: on the real arm the object is put on a mark by hand.
+    object_position_bias_m: float = 0.0
     reset_states: str = str(RESET_STATES_FILE)
+    # Training only, instead of reset_state_fraction: every episode starts from a state
+    # of a fixed pool (bank.py), drawn uniformly or by Success Guided Sampling (sgs.py).
+    bank: BankConfig | None = None
 
 
 def command_config() -> CommandPathConfig:
@@ -102,8 +125,7 @@ def object_position(env: ManagerBasedRlEnv) -> torch.Tensor:
 
 def object_upright(env: ManagerBasedRlEnv) -> torch.Tensor:
     """z component of the cylinder's axis: 1 standing, 0 on its side."""
-    q = env.scene["object"].data.root_link_quat_w  # w x y z
-    return 1.0 - 2.0 * (q[:, 1] ** 2 + q[:, 2] ** 2)
+    return -env.scene["object"].data.projected_gravity_b[:, 2]
 
 
 def shelf_top_center(env: ManagerBasedRlEnv) -> torch.Tensor:
@@ -141,14 +163,29 @@ def obs_state(env: ManagerBasedRlEnv) -> torch.Tensor:
 
 
 def obs_privileged(env: ManagerBasedRlEnv) -> torch.Tensor:
-    """What only the teacher gets: the object relative to the tool, and the shelf."""
-    return torch.cat([object_position(env) - tool_position(env), shelf_top_center(env)], dim=-1)
+    """What only the teacher gets: the object relative to the tool, and the shelf. The
+    object's position carries the episode's placement error (zero unless randomized)."""
+    told = object_position(env) + action_term(env).object_bias
+    return torch.cat([told - tool_position(env), shelf_top_center(env)], dim=-1)
 
 
 def obs_critic_extra(env: ManagerBasedRlEnv) -> torch.Tensor:
     obj = env.scene["object"].data
     return torch.cat([obj.root_link_lin_vel_w, object_upright(env).unsqueeze(-1), finger_center(env) - object_position(env),
                       on_shelf(env).float().unsqueeze(-1)], dim=-1)
+
+
+def step_with(env: ManagerBasedRlEnv, policy, privileged: torch.Tensor | None = None, policy_device: str | None = None) -> torch.Tensor:
+    """One control step under a contract policy (``export.contract_policy`` or a shipped
+    policy file). It is shown the state and, in place of the truth if given,
+    ``privileged``. Returns its output: x, y, z and the gripper code (0 close, 1 stay,
+    2 open), which the action term takes as -1, 0, +1."""
+    obs = {"state": obs_state(env), "privileged": obs_privileged(env) if privileged is None else privileged}
+    if policy_device is not None:
+        obs = {k: v.to(policy_device) for k, v in obs.items()}
+    out = policy(obs).to(env.device)
+    env.step(torch.cat([out[:, :3], out[:, 3:4] - float(GRIPPER_STAY)], dim=-1))
+    return out
 
 
 # ---------------------------------------------------------------------- rewards
@@ -229,34 +266,40 @@ def object_lost(env: ManagerBasedRlEnv) -> torch.Tensor:
     return (p[:, 2] < -0.02) | (p[:, 0] < 0.10) | (p[:, 0] > 0.60) | (p[:, 1] < -0.15) | (p[:, 1] > 0.45)
 
 
+def state_joint_ids(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """The arm's joints, then the fingers': the order of the joints in a recorded state."""
+    found = env.scene["robot"].find_joints((*assets.ARM_JOINTS, *assets.FINGER_JOINTS), preserve_order=True)[0]
+    return torch.tensor(found, device=env.device)
+
+
+def write_joints(env: ManagerBasedRlEnv, env_ids: torch.Tensor, joints: torch.Tensor) -> None:
+    """These environments' arm and fingers at ``joints``, at rest, and held there."""
+    robot, ids = env.scene["robot"], state_joint_ids(env)
+    robot.write_joint_state_to_sim(joints, torch.zeros_like(joints), env_ids=env_ids, joint_ids=ids)
+    robot.set_joint_position_target(joints, joint_ids=ids, env_ids=env_ids)
+
+
+def write_object(env: ManagerBasedRlEnv, env_ids: torch.Tensor, pose: torch.Tensor) -> None:
+    """These environments' cylinder at ``pose`` (position, then quaternion w x y z), at rest."""
+    obj = env.scene["object"]
+    obj.write_root_link_pose_to_sim(pose, env_ids=env_ids)
+    obj.write_root_link_velocity_to_sim(torch.zeros(len(env_ids), 6, device=env.device), env_ids=env_ids)
+
+
 def reset_arm(env: ManagerBasedRlEnv, env_ids: torch.Tensor | None, noise: float = 0.0) -> None:
-    robot = env.scene["robot"]
-    if env_ids is None:
-        env_ids = torch.arange(env.num_envs, device=env.device)
-    arm = torch.tensor(TOP_DOWN, device=env.device).repeat(len(env_ids), 1)
-    arm = arm + noise * (2 * torch.rand_like(arm) - 1)
-    fingers = torch.tensor(assets.driver_to_model_gripper(0.0), device=env.device).repeat(len(env_ids), 1)
-    names = (*assets.ARM_JOINTS, *assets.FINGER_JOINTS)
-    ids = torch.tensor(robot.find_joints(names, preserve_order=True)[0], device=env.device)
-    pos = torch.cat([arm, fingers], dim=-1)
-    robot.write_joint_state_to_sim(pos, torch.zeros_like(pos), env_ids=env_ids, joint_ids=ids)
-    robot.set_joint_position_target(pos, joint_ids=ids, env_ids=env_ids)
+    env_ids = resolve_env_ids(env, env_ids)
+    n = len(env_ids)
+    arm = torch.tensor(TOP_DOWN, device=env.device) + sample_uniform(-noise, noise, (n, len(TOP_DOWN)), env.device)
+    fingers = torch.tensor(assets.driver_to_model_gripper(0.0), device=env.device).expand(n, -1)
+    write_joints(env, env_ids, torch.cat([arm, fingers], dim=-1))
 
 
 def reset_object(env: ManagerBasedRlEnv, env_ids: torch.Tensor | None, x: tuple[float, float], y: tuple[float, float]) -> None:
-    obj = env.scene["object"]
-    if env_ids is None:
-        env_ids = torch.arange(env.num_envs, device=env.device)
+    env_ids = resolve_env_ids(env, env_ids)
     n = len(env_ids)
-    u = torch.rand(n, 2, device=env.device)
-    pose = torch.zeros(n, 7, device=env.device)
-    pose[:, 0] = x[0] + (x[1] - x[0]) * u[:, 0]
-    pose[:, 1] = y[0] + (y[1] - y[0]) * u[:, 1]
-    pose[:, 2] = assets.OBJECT_HEIGHT / 2 + 0.001
-    yaw = 2 * torch.pi * torch.rand(n, device=env.device)
-    pose[:, 3], pose[:, 6] = torch.cos(yaw / 2), torch.sin(yaw / 2)
-    obj.write_root_link_pose_to_sim(pose, env_ids=env_ids)
-    obj.write_root_link_velocity_to_sim(torch.zeros(n, 6, device=env.device), env_ids=env_ids)
+    lo, hi = (torch.tensor(corner, device=env.device) for corner in zip(x, y, strict=True))
+    height = torch.full((n, 1), assets.OBJECT_HEIGHT / 2 + 0.001, device=env.device)
+    write_object(env, env_ids, torch.cat([sample_uniform(lo, hi, (n, 2), env.device), height, random_yaw_orientation(n, env.device)], dim=-1))
 
 
 def reset_scene_signature() -> dict:
@@ -286,8 +329,7 @@ def load_reset_states(path: str, device: str) -> dict[str, torch.Tensor]:
 def reset_from_states(env: ManagerBasedRlEnv, env_ids: torch.Tensor | None, path: str, fraction: float, on_shelf_share: float = 0.5) -> None:
     """After the normal reset: move ``fraction`` of the environments to a recorded state
     in which the gripper holds the cylinder, ``on_shelf_share`` of them set down on the shelf."""
-    if env_ids is None:
-        env_ids = torch.arange(env.num_envs, device=env.device)
+    env_ids = resolve_env_ids(env, env_ids)
     term = action_term(env)
     term.start_closed(env_ids, False)
     chosen = env_ids[torch.rand(len(env_ids), device=env.device) < fraction]
@@ -301,14 +343,53 @@ def reset_from_states(env: ManagerBasedRlEnv, env_ids: torch.Tensor | None, path
         shelf[torch.randint(len(shelf), (n,), device=env.device)],
         air[torch.randint(len(air), (n,), device=env.device)],
     )
-    robot, obj = env.scene["robot"], env.scene["object"]
-    ids = torch.tensor(robot.find_joints((*assets.ARM_JOINTS, *assets.FINGER_JOINTS), preserve_order=True)[0], device=env.device)
-    joints = states["joints"][pick]
-    robot.write_joint_state_to_sim(joints, torch.zeros_like(joints), env_ids=chosen, joint_ids=ids)
-    robot.set_joint_position_target(joints, joint_ids=ids, env_ids=chosen)
-    obj.write_root_link_pose_to_sim(states["object_pose"][pick], env_ids=chosen)
-    obj.write_root_link_velocity_to_sim(torch.zeros(n, 6, device=env.device), env_ids=chosen)
+    write_joints(env, chosen, states["joints"][pick])
+    write_object(env, chosen, states["object_pose"][pick])
     term.start_closed(chosen)
+
+
+def bank_of(env: ManagerBasedRlEnv, cfg: BankConfig) -> Bank:
+    """The environment's reset bank, made on first use."""
+    found = getattr(env, "reset_bank", None)
+    if found is None:
+        found = env.reset_bank = Bank(cfg, env.num_envs, str(env.device), reset_scene_signature())
+        # The step count at which each environment's current episode was started from the pool.
+        env.reset_bank_step = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
+    return found
+
+
+def bank_outcomes(env: ManagerBasedRlEnv, env_ids: torch.Tensor | slice, cfg: BankConfig) -> dict[str, float]:
+    """Curriculum term. mjlab calls it for the environments whose episode has just ended,
+    on their final state and before anything is reset: each outcome goes to the pool
+    state that episode started from. What it returns is logged as Curriculum/bank/..."""
+    bank = bank_of(env, cfg)
+    ids = torch.arange(env.num_envs, device=env.device)[env_ids]
+    if (bank.assigned[ids] >= 0).any():
+        # rsl_rl starts training with every environment's clock at a random time, so
+        # that they do not all end together: those first episodes get less than their
+        # time, and their clock reads more steps than were taken. They are left out.
+        whole = env.episode_length_buf[ids] == env.common_step_counter - env.reset_bank_step[ids]
+        bank.finish(ids, success(env)[ids], whole)
+    return bank.stats()
+
+
+def reset_from_bank(env: ManagerBasedRlEnv, env_ids: torch.Tensor | None, cfg: BankConfig, arm_noise: float = 0.0) -> None:
+    """Reset event, after the plain reset: every one of these environments starts from a
+    state drawn from the pool. ``arm_noise`` is added to the "start" family only; the
+    other states were checked as they are."""
+    env_ids = resolve_env_ids(env, env_ids)
+    bank = bank_of(env, cfg)
+    state = bank.draw(env_ids)
+    env.reset_bank_step[env_ids] = env.common_step_counter
+    joints = bank.joints[state].clone()
+    plain = (bank.family[state] == FAMILIES.index("start")).unsqueeze(-1)
+    arm = len(assets.ARM_JOINTS)
+    joints[:, :arm] += plain * sample_uniform(-arm_noise, arm_noise, (len(env_ids), arm), env.device)
+    write_joints(env, env_ids, joints)
+    write_object(env, env_ids, bank.object_pose[state])
+    term = action_term(env)
+    term.start_closed(env_ids, False)
+    term.start_closed(env_ids[bank.closed[state]])
 
 
 # ---------------------------------------------------------------------- the configuration
@@ -316,6 +397,8 @@ def reset_from_states(env: ManagerBasedRlEnv, env_ids: torch.Tensor | None, path
 
 def t1_env_cfg(opt: T1Options | None = None) -> ManagerBasedRlEnvCfg:
     opt = opt or T1Options()
+    if opt.bank is not None and opt.reset_state_fraction > 0:
+        raise ValueError("bank and reset_state_fraction are two ways to start episodes: set one")
     decimation = round(CONTROL_PERIOD / opt.physics_dt)
     fingers = dict(zip(assets.FINGER_JOINTS, assets.driver_to_model_gripper(0.0), strict=True))
     robot = EntityCfg(
@@ -342,7 +425,9 @@ def t1_env_cfg(opt: T1Options | None = None) -> ManagerBasedRlEnvCfg:
         actions={"ee_delta": EeDeltaActionCfg(
             entity_name="robot", command=command_config(),
             trajectory=TrajectoryConfig(0.2, opt.trajectory_start, opt.trajectory_interpolation),
-            delay_range_s=opt.delay_range_s, period_jitter_s=opt.period_jitter_s)},
+            delay_range_s=opt.delay_range_s, period_jitter_s=opt.period_jitter_s, command_bias_rad=opt.command_bias_rad,
+            gripper_open_rest=tuple(opt.gripper_open_rest), gripper_closed_stop=tuple(opt.gripper_closed_stop),
+            object_position_bias_m=opt.object_position_bias_m)},
         events={
             "reset_arm": EventTermCfg(func=reset_arm, mode="reset", params={"noise": opt.arm_noise}),
             "reset_object": EventTermCfg(func=reset_object, mode="reset", params={"x": opt.start_x, "y": opt.start_y}),
@@ -350,9 +435,27 @@ def t1_env_cfg(opt: T1Options | None = None) -> ManagerBasedRlEnvCfg:
                 "asset_cfg": SceneEntityCfg("robot", joint_names=assets.FINGER_JOINTS), "operation": "scale",
                 "distribution": "log_uniform", "ranges": opt.gripper_damping_scale, "shared_random": True})}
                if tuple(opt.gripper_damping_scale) != (1.0, 1.0) else {}),
+            **({"arm_speed": EventTermCfg(func=dr.joint_damping, mode="reset", params={
+                "asset_cfg": SceneEntityCfg("robot", joint_names=assets.ARM_JOINTS), "operation": "scale",
+                "distribution": "log_uniform", "ranges": opt.arm_damping_scale, "shared_random": True})}
+               if tuple(opt.arm_damping_scale) != (1.0, 1.0) else {}),
+            # Mass and friction are drawn once per environment, at startup: changing them
+            # makes the simulator recompute its constants, which at every reset doubled
+            # the training time. pseudo_inertia scales mass and inertia together by exp(2 alpha).
+            **({"object_mass": EventTermCfg(func=dr.pseudo_inertia, mode="startup", params={
+                "asset_cfg": SceneEntityCfg("object"),
+                "alpha_range": tuple(0.5 * math.log(v) for v in opt.object_mass_scale)})}
+               if tuple(opt.object_mass_scale) != (1.0, 1.0) else {}),
+            **({"finger_friction": EventTermCfg(func=dr.geom_friction, mode="startup", params={
+                "asset_cfg": SceneEntityCfg("robot", geom_names=(".*finger.*",)), "operation": "scale",
+                "distribution": "log_uniform", "ranges": opt.finger_friction_scale, "shared_random": True})}
+               if tuple(opt.finger_friction_scale) != (1.0, 1.0) else {}),
             **({"reset_from_states": EventTermCfg(func=reset_from_states, mode="reset", params={"path": opt.reset_states, "fraction": opt.reset_state_fraction})}
                if opt.reset_state_fraction > 0 else {}),
+            **({"reset_from_bank": EventTermCfg(func=reset_from_bank, mode="reset", params={"cfg": opt.bank, "arm_noise": opt.arm_noise})}
+               if opt.bank is not None else {}),
         },
+        curriculum=({"bank": CurriculumTermCfg(func=bank_outcomes, params={"cfg": opt.bank})} if opt.bank is not None else {}),
         rewards={
             "reach": RewardTermCfg(func=reward_reach, weight=1.0),
             "lift": RewardTermCfg(func=reward_lift, weight=2.0),

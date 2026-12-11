@@ -19,10 +19,12 @@ On the fake arm (nothing moves; checks an export end to end):
     python -m sim2real_gen3_lite.policy_runner --config_path=config/sim2real/t1_fake.json \
         --policy_dir=exports/teacher_t1 --run.dir=runs/fake_check
 
-``policy_dir`` holds ``contract.json`` and the TorchScript policy it names. Before
-anything moves, the contract is checked against the live robot configuration (limits,
-tool box, frozen orientation, kinematics, cameras, the policy file's hash); any
-difference stops the run with the list of differences.
+``policy_dir`` holds ``contract.json`` and the TorchScript policy it names. Before the
+robot is connected, the contract is checked against the robot configuration (limits,
+tool box, frozen orientation, kinematics, cameras, the policy file's hash) and the
+policy is called once on blank inputs; any difference stops the run with the list of
+differences. Before each move to the reset pose, the path is checked against the
+workspace guard (``route.py``); a blocked path stops the run with nothing commanded.
 
 The policy is a TorchScript module called once per control period with a dict of
 tensors and returning (1, 4): x, y, z in [-1, 1] and the gripper code (0 close, 1 stay,
@@ -51,7 +53,9 @@ import numpy as np
 import torch
 from lerobot.robots import RobotConfig
 
-from .contract import Contract, preprocess_image, require_match
+from .contract import Contract, ContractMismatch, preprocess_image, require_match
+from .known_start import KnownStartObject  # noqa: F401  (kept importable from here)
+from .route import go_to_reset, require_no_homing_on_connect
 
 logger = logging.getLogger(__name__)
 
@@ -69,39 +73,6 @@ EPISODE_FIELDS = ["episode", "grid_index", "object_start", "success", "steps", "
                   "box_clipped_commands", "joint_capped_commands", "guard_blocks", "ik_rejections"]
 
 
-class KnownStartObject:
-    """Object position for a state teacher on the real arm (plan, arm R0), with no camera.
-
-    The object starts on a measured mark. It is taken to stay there until the gripper,
-    asked to close, stalls partway (the fingers stopped on something); from then it
-    moves with the tool, and when the gripper is asked to open it stays where it was
-    released.
-    """
-
-    def __init__(self, start_xyz, gripper_open: float, gripper_close: float, stall_band=(0.15, 0.9), stall_steps: int = 3):
-        self.pos = np.asarray(start_xyz, float).copy()
-        self._open, self._close = gripper_open, gripper_close
-        self._band, self._need = stall_band, stall_steps
-        self._offset: np.ndarray | None = None
-        self._last, self._still = None, 0
-
-    def update(self, tool_xyz, gripper_pos: float, gripper_command: float) -> np.ndarray:
-        tool = np.asarray(tool_xyz, float)
-        frac = (gripper_pos - self._open) / (self._close - self._open)
-        moving = self._last is None or abs(frac - self._last) > 0.01
-        self._still = 0 if moving else self._still + 1
-        self._last = frac
-        if gripper_command >= 2:  # asked to open: released
-            self._offset = None
-        elif self._offset is None and gripper_command <= 0:
-            stalled = self._band[0] < frac < self._band[1] and self._still >= self._need
-            if stalled and np.linalg.norm(tool[:2] - self.pos[:2]) < 0.04:
-                self._offset = self.pos - tool
-        if self._offset is not None:
-            self.pos = tool + self._offset
-        return self.pos
-
-
 @dataclass
 class RunnerSettings:
     episodes: int = 10
@@ -116,11 +87,21 @@ class RunnerSettings:
     privileged: str = "none"
     # Ask the operator to place the object on the next grid mark before each episode.
     prompt_object_placement: bool = False
+    # Which marks of the contract's evaluation grid the episodes cycle through, by index.
+    # Empty: all of them, in order. On the bench the outlines of neighbouring marks
+    # overlap (the grid is 3 cm apart, the cylinder 5 cm across), so a run uses a few.
+    marks: list[int] = field(default_factory=list)
     device: str = "cpu"
     reset_wait_s: float = 1.0
     # Differences from the contract to run with anyway, by name (see contract.require_match).
-    # For the fake arm: ["command_path.guard.enabled"]. Leave empty on the real arm.
+    # For the fake arm: ["command_path.guard.enabled"]. Refused on any other robot type.
     accept_mismatch: list[str] = field(default_factory=list)
+    # Make every check that comes before connecting, print the result and stop. Nothing
+    # is connected and nothing moves, so it needs no --run.confirm_motion and no run directory.
+    check_only: bool = False
+    # Joint pose to go through when the workspace guard blocks the straight joint path
+    # to the reset pose (route.py). For T1: t1_task.RESET_VIA.
+    reset_via: list[float] | None = None
 
 
 @dataclass
@@ -147,10 +128,7 @@ class PolicyRunner:
         self.period = contract.control_period_s
         self.use_gripper = "gripper" in contract.action_keys
         self._warm = False
-        if self.settings.privileged != "none" and not contract.observation.privileged_keys:
-            raise ValueError("privileged inputs requested but the contract has no privileged_keys")
-        if contract.observation.privileged_keys and self.settings.privileged == "none":
-            raise ValueError("this policy needs privileged inputs: pass --privileged=task_state or known_start")
+        check_settings(contract, self.settings, robot)
 
     # ------------------------------------------------------------------ inputs
 
@@ -186,7 +164,8 @@ class PolicyRunner:
         robot, s, spec = self.robot, self.settings, self.contract.observation
         reset = self.contract.command_path.get("reset_joint_positions")
         if reset is not None:
-            robot.go_home(reset)  # guarded joint move, opens the gripper; Genesis puts the object back
+            # Guarded joint move, path checked first; opens the gripper; Genesis puts the object back.
+            go_to_reset(robot, reset, s.reset_via)
             time.sleep(s.reset_wait_s)
         else:  # no reset pose in the contract: no move, as hilserl_gen3_lite.env
             robot.hold("episode start")
@@ -211,7 +190,8 @@ class PolicyRunner:
             if start_xyz is None:
                 raise RuntimeError("privileged=known_start needs an evaluation grid in the contract")
             cp = self.contract.command_path
-            tracker = KnownStartObject(start_xyz, cp["gripper_open_position"], cp["gripper_close_position"])
+            tracker = KnownStartObject(start_xyz, cp["gripper_open_position"], cp["gripper_close_position"],
+                                       held_offset=self.contract.start_region.get("held_offset"))
         if task is not None:
             start_xyz = np.asarray(task["object_position"], float).round(4).tolist()
 
@@ -312,8 +292,10 @@ class PolicyRunner:
 
     def run(self) -> list[EpisodeResult]:
         results = []
+        marks, grid = self.settings.marks, self.contract.evaluation_grid
         for ep in range(self.settings.episodes):
-            results.append(self.run_episode(ep, grid_index=ep if self.contract.evaluation_grid else None))
+            mark = (marks[ep % len(marks)] if marks else ep % len(grid)) if grid else None
+            results.append(self.run_episode(ep, grid_index=mark))
             if results[-1].aborted:
                 print(f"Stopping after episode {ep}: {results[-1].aborted}")
                 break
@@ -337,6 +319,97 @@ def load_policy(policy_dir: str | Path, device: str = "cpu"):
     return contract, policy, path
 
 
+def check_policy_output(contract: Contract, policy: Callable, device: str = "cpu") -> None:
+    """Call the policy once on blank inputs of the contract's shapes: it must return one
+    finite number per action key."""
+    spec = contract.observation
+    inputs = {"state": torch.zeros(1, contract.state_dim, device=device)}
+    if spec.privileged_keys:
+        inputs["privileged"] = torch.zeros(1, len(spec.privileged_keys), device=device)
+    for cam, cam_spec in spec.cameras.items():
+        inputs[f"image.{cam}"] = torch.zeros(1, spec.image_history, *cam_spec.resize, 3, dtype=torch.uint8, device=device)
+    with torch.no_grad():
+        out = policy(inputs)
+    want = (1, len(contract.action_keys))
+    if tuple(out.shape) != want or not bool(torch.isfinite(out).all()):
+        raise ContractMismatch(f"the policy returned shape {tuple(out.shape)} on blank inputs; the contract's action keys "
+                               f"{contract.action_keys} need {want}, all finite")
+
+
+def check_settings(contract: Contract, settings: RunnerSettings, robot) -> None:
+    """The runner's settings against the contract and the robot: everything an episode
+    would otherwise find out after the arm has gone to the reset pose."""
+    spec, s = contract.observation, settings
+    if s.privileged not in ("none", "task_state", "known_start"):
+        raise ValueError(f"privileged is 'none', 'task_state' or 'known_start', not '{s.privileged}'")
+    if s.success not in ("none", "task_state", "operator"):
+        raise ValueError(f"success is 'none', 'task_state' or 'operator', not '{s.success}'")
+    if s.privileged != "none" and not spec.privileged_keys:
+        raise ValueError("privileged inputs requested but the contract has no privileged_keys")
+    if spec.privileged_keys and s.privileged == "none":
+        raise ValueError("this policy needs privileged inputs: pass --runner.privileged=task_state or known_start")
+    simulated = callable(getattr(getattr(robot, "backend", None), "task_state", None))
+    if not simulated and "task_state" in (s.privileged, s.success):
+        raise ValueError("privileged=task_state and success=task_state need a backend with task_state() (the Genesis backend)")
+    if s.privileged == "known_start" and not contract.evaluation_grid:
+        raise ValueError("privileged=known_start needs an evaluation grid in the contract")
+    if spec.privileged_keys and not simulated and "shelf_top" not in contract.start_region:
+        raise ValueError("the contract's start_region has no shelf_top to tell the policy")
+    if any(m < 0 or m >= len(contract.evaluation_grid) for m in s.marks):
+        raise ValueError(f"marks {s.marks}: the contract's evaluation grid has {len(contract.evaluation_grid)} marks")
+
+
+def check_before_connecting(contract: Contract, policy: Callable, robot, robot_cfg, policy_path, settings: RunnerSettings) -> list[str]:
+    """Everything that can refuse a run, checked while nothing has moved (connecting may
+    home the arm). Returns the accepted differences, for the log."""
+    if settings.accept_mismatch and not str(robot_cfg.type).endswith("_fake"):
+        raise ContractMismatch(f"accept_mismatch {settings.accept_mismatch} on robot type '{robot_cfg.type}': differences from "
+                               "the contract are accepted on the fake arm only")
+    require_no_homing_on_connect(robot_cfg)
+    urdf = robot_cfg.urdf_path
+    if urdf is None:
+        from lerobot_backends.ros2.workspace_guard import gen3_lite_urdf
+
+        urdf = gen3_lite_urdf()
+    accepted = require_match(contract, robot_cfg, urdf, robot.state_keys, policy_path, settings.accept_mismatch)
+    check_policy_output(contract, policy, settings.device)
+    check_settings(contract, settings, robot)
+    return accepted
+
+
+def start(cfg: "RunnerCliConfig", run_dir: str | Path, make_robot: Callable | None = None, ask: Callable[[str], str] = input) -> list[EpisodeResult]:
+    """Load, check, connect, run, disconnect. The checks come before the connection."""
+    from hilserl_gen3_lite.run_logging import git_state
+
+    if make_robot is None:
+        from lerobot.robots import make_robot_from_config as make_robot
+    contract, policy, path = load_policy(cfg.policy_dir, cfg.runner.device)
+    robot = make_robot(cfg.robot)
+    accepted = check_before_connecting(contract, policy, robot, cfg.robot, path, cfg.runner)
+    for a in accepted:
+        print(f"RUNNING WITH A KNOWN DIFFERENCE FROM THE CONTRACT: {a}", flush=True)
+    print(f"Contract {contract.content_hash()[:12]} matches the robot. Task {contract.task}, "
+          f"{cfg.runner.episodes} episodes of {cfg.runner.episode_s or contract.episode_s} s.", flush=True)
+    if cfg.runner.check_only:
+        print("Check only: the robot was not connected and nothing moved.", flush=True)
+        return []
+    Path(run_dir).mkdir(parents=True, exist_ok=True)
+    (Path(run_dir) / "run_meta.json").write_text(json.dumps({
+        "contract_hash": contract.content_hash(), "accepted_mismatches": accepted, "policy_dir": str(cfg.policy_dir), "robot_type": cfg.robot.type,
+        "git": git_state(), "started": time.strftime("%Y-%m-%dT%H:%M:%S"), "settings": cfg.runner.__dict__,
+    }, indent=2, default=str))
+    robot.connect()
+    try:
+        runner = PolicyRunner(robot, contract, policy, run_dir, cfg.runner, ask=ask)
+        try:
+            return runner.run()
+        finally:
+            runner.close()
+            print(f"robot limit counters: {robot.counters()}")
+    finally:
+        robot.disconnect()
+
+
 # ---------------------------------------------------------------------- command line
 
 
@@ -349,9 +422,7 @@ class RunnerCliConfig:
 
 def main() -> None:
     from lerobot.configs import parser
-    from lerobot.robots import make_robot_from_config
 
-    from hilserl_gen3_lite.run_logging import git_state
     from hilserl_gen3_lite.settings import pop_run_settings, require_motion_confirmation
 
     run_settings, sys.argv = pop_run_settings()
@@ -360,38 +431,13 @@ def main() -> None:
     @parser.wrap()
     def cli(cfg: RunnerCliConfig) -> None:
         logging.basicConfig(level=logging.INFO)
-        if not run_settings.dir:
-            raise SystemExit("Pass --run.dir=runs/<name>.")
         if not cfg.policy_dir:
             raise SystemExit("Pass --policy_dir=<directory with contract.json and the policy file>.")
-        contract, policy, path = load_policy(cfg.policy_dir, cfg.runner.device)
-        require_motion_confirmation(cfg.robot, run_settings)
-        robot = make_robot_from_config(cfg.robot)
-        robot.connect()
-        try:
-            urdf = cfg.robot.urdf_path or getattr(robot, "_guard_urdf", None)
-            if urdf is None:
-                from lerobot_backends.ros2.workspace_guard import gen3_lite_urdf
-
-                urdf = gen3_lite_urdf()
-            accepted = require_match(contract, cfg.robot, urdf, robot.state_keys, path, cfg.runner.accept_mismatch)
-            for a in accepted:
-                print(f"RUNNING WITH A KNOWN DIFFERENCE FROM THE CONTRACT: {a}", flush=True)
-            print(f"Contract {contract.content_hash()[:12]} matches the robot. Task {contract.task}, "
-                  f"{cfg.runner.episodes} episodes of {cfg.runner.episode_s or contract.episode_s} s.", flush=True)
-            Path(run_settings.dir).mkdir(parents=True, exist_ok=True)
-            (Path(run_settings.dir) / "run_meta.json").write_text(json.dumps({
-                "contract_hash": contract.content_hash(), "accepted_mismatches": accepted, "policy_dir": str(cfg.policy_dir), "robot_type": cfg.robot.type,
-                "git": git_state(), "started": time.strftime("%Y-%m-%dT%H:%M:%S"), "settings": cfg.runner.__dict__,
-            }, indent=2, default=str))
-            runner = PolicyRunner(robot, contract, policy, run_settings.dir, cfg.runner)
-            try:
-                runner.run()
-            finally:
-                runner.close()
-                print(f"robot limit counters: {robot.counters()}")
-        finally:
-            robot.disconnect()
+        if not cfg.runner.check_only:  # a check connects to nothing: start() returns before robot.connect()
+            if not run_settings.dir:
+                raise SystemExit("Pass --run.dir=runs/<name>.")
+            require_motion_confirmation(cfg.robot, run_settings)
+        start(cfg, run_settings.dir)
 
     cli()
 

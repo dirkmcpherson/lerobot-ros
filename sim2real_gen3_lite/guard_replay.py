@@ -7,7 +7,12 @@ learn motions the real guard would stop. This runs the commands a simulated poli
 through the real guard, with the adapter's rule (a command is blocked when it violates
 and is no better than where the arm is), and reports how many would have been blocked.
 
-    python -m sim2real_gen3_lite.guard_replay rollouts.npz --kortex ~/workspace/ros2_kortex_ws/src/ros2_kortex
+    python -m sim2real_gen3_lite.guard_replay rollouts.npz --kortex ~/workspace/ros2_kortex_ws/src/ros2_kortex \
+        --robot-config config/sim2real/t1_real_teacher.json
+
+``--robot-config`` builds the guard from that configuration's robot block (its table
+plane, guard box and no-go boxes), which is the guard the policy will meet. Without it
+the guard has ``Gen3LiteHilConfig``'s defaults and no no-go boxes.
 
 ``rollouts.npz`` holds ``joint_command`` (T, B, 6), ``measured_joints`` (T, B, 6),
 ``gripper_command`` (T, B) and ``measured_gripper`` (T, B), as written by
@@ -43,6 +48,16 @@ def make_guard(urdf_path: str, kortex_src: str | None, cfg=None):
     )
 
 
+def robot_config(path: str | Path):
+    """The robot configuration in a ``config/sim2real`` file."""
+    import draccus
+
+    import lerobot_robot_ros  # noqa: F401  (registers the robot types)
+    from lerobot.robots import RobotConfig
+
+    return draccus.decode(RobotConfig, json.loads(Path(path).read_text())["robot"])  # nested fields (no-go boxes) included
+
+
 def replay(guard, joint_command, measured_joints, gripper_command, measured_gripper, max_envs: int | None = None) -> dict:
     """Fraction of commands the real guard would have blocked, and why."""
     t, b, _ = joint_command.shape
@@ -74,10 +89,12 @@ def main() -> None:
     ap.add_argument("--kortex", default=None, help="ros2_kortex checkout (holds kortex_description); default: ROS installation")
     ap.add_argument("--urdf", default="tests/fixtures/gen3_lite.urdf")
     ap.add_argument("--max-envs", type=int, default=None)
+    ap.add_argument("--robot-config", default=None, help="a config/sim2real/*.json file: use its guard settings and no-go boxes")
     args = ap.parse_args()
     with np.load(args.rollouts) as f:
         data = {k: f[k] for k in f.files}
-    result = replay(make_guard(args.urdf, args.kortex), data["joint_command"], data["measured_joints"],
+    cfg = robot_config(args.robot_config) if args.robot_config else None
+    result = replay(make_guard(args.urdf, args.kortex, cfg), data["joint_command"], data["measured_joints"],
                     data["gripper_command"], data["measured_gripper"], args.max_envs)
     print(json.dumps(result, indent=2))
     raise SystemExit(0 if result["passes_gate"] else 1)

@@ -21,6 +21,7 @@ from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
 from sim2real_gen3_lite.contract import Contract, ObservationSpec, SimulatedArm, command_path_dict, file_sha256, kinematics_signature
 
 from . import assets, t1, tasks
+from .evaluate import measure_held_offset
 
 PRIVILEGED_KEYS = ["object_minus_tool.x", "object_minus_tool.y", "object_minus_tool.z", "shelf_top.x", "shelf_top.y", "shelf_top.z"]
 
@@ -46,25 +47,54 @@ def evaluation_grid(opt: t1.T1Options, nx: int = 5, ny: int = 4) -> list[list[fl
     return [[round(x, 4), round(y, 4), assets.OBJECT_HEIGHT / 2] for x in xs for y in ys]
 
 
-def export(checkpoint: str | None, out: str, device: str = "cuda:0") -> Path:
-    opt = t1.T1Options(num_envs=1)
-    env_cfg = t1.t1_env_cfg(opt)
+def simulator_note(trained: t1.T1Options) -> str:
+    """What stood in for the real arm, in words: the calibration and what training varied around it."""
+    def span(value):
+        return f"{value[0]:g} to {value[1]:g}" if value is not None else "fixed"
+
+    return (
+        "mjlab / MuJoCo Warp. Restock position actuators with joint damping x "
+        f"{tuple(assets.ARM_DAMPING_SCALE)} and finger damping x {assets.FINGER_DAMPING_SCALE}, fitted to recordings of the "
+        "real arm under config/gen3_lite_ros2_controllers_streaming.yaml (9 Dec 2026; mjlab_gen3_lite.real2sim). "
+        f"Training varied: arm damping x {span(trained.arm_damping_scale)}, finger damping x {span(trained.gripper_damping_scale)}, "
+        f"gripper open rest {span(trained.gripper_open_rest)}, closed stop {span(trained.gripper_closed_stop)}, "
+        f"object mass x {span(trained.object_mass_scale)}, finger friction x {span(trained.finger_friction_scale)}, "
+        f"command bias {trained.command_bias_rad:g} rad, told object position off by up to {trained.object_position_bias_m * 1000:g} mm."
+    )
+
+
+def checkpoint_loader(device: str = "cuda:0"):
+    """(the one-environment scene configuration, its environment, a PPO runner to load checkpoints into)."""
+    env_cfg = t1.t1_env_cfg(t1.T1Options(num_envs=1))
     env = RslRlVecEnvWrapper(ManagerBasedRlEnv(env_cfg, device=device))
-    agent_cfg = tasks.teacher_ppo_cfg()
-    runner = MjlabOnPolicyRunner(env, asdict(agent_cfg), device=device)
-    if checkpoint:
-        runner.load(checkpoint)
+    return env_cfg, env, MjlabOnPolicyRunner(env, asdict(tasks.teacher_ppo_cfg()), device=device)
+
+
+def contract_policy(runner, env_cfg) -> torch.jit.ScriptModule:
+    """The runner's actor as the policy file the robot side runs: (state, privileged) -> x, y, z, gripper code. On the CPU."""
     actor = runner.alg.actor
     actor = getattr(actor, "_orig_mod", actor)  # a compiled model wraps the real one
+    policy = ContractPolicy(actor.as_jit(), env_cfg.actions["ee_delta"].gripper_threshold).to("cpu").eval()
+    return torch.jit.script(policy)
+
+
+def export(checkpoint: str | None, out: str, device: str = "cuda:0") -> Path:
+    opt = t1.T1Options(num_envs=1)
+    trained = tasks.training_options()
+    env_cfg, env, runner = checkpoint_loader(device)
+    if checkpoint:
+        runner.load(checkpoint)
     action_cfg = env_cfg.actions["ee_delta"]
-    policy = ContractPolicy(actor.as_jit(), action_cfg.gripper_threshold).to("cpu").eval()
+    scripted = contract_policy(runner, env_cfg)
 
     out_dir = Path(out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    scripted = torch.jit.script(policy)
     example = {"state": torch.zeros(1, 14), "privileged": torch.zeros(1, 6)}
     assert scripted(example).shape == (1, 4)
     scripted.save(str(out_dir / "policy.pt"))
+    env.close()
+    # Where this policy holds the cylinder, for the robot side's known-start object (arm R0).
+    held = measure_held_offset(scripted, device=device, policy_device="cpu") if checkpoint else None
 
     command = action_cfg.command
     top = [assets.SHELF_POSITION[0], assets.SHELF_POSITION[1], assets.SHELF_POSITION[2] + assets.SHELF_SIZE[2] / 2]
@@ -75,18 +105,20 @@ def export(checkpoint: str | None, out: str, device: str = "cuda:0") -> Path:
         kinematics_signature=kinematics_signature(command.urdf_path, command.joint_names, command.ee_link),
         simulated_arm=SimulatedArm(
             trajectory_start=opt.trajectory_start, trajectory_interpolation=opt.trajectory_interpolation,
-            action_time_s=action_cfg.trajectory.action_time_s, actuator_delay_s=list(action_cfg.delay_range_s),
-            actuator_natural_freq_hz=[0.0, 0.0], actuator_damping_ratio=[0.0, 0.0],
-            simulator="mjlab / MuJoCo Warp, restock gains (not yet system-identified)"),
+            action_time_s=action_cfg.trajectory.action_time_s, actuator_delay_s=list(trained.delay_range_s),
+            actuator_natural_freq_hz=[0.0, 0.0], actuator_damping_ratio=[0.0, 0.0],  # not this kind of actuator: see the note
+            simulator=simulator_note(trained)),
         start_region={"x": list(opt.start_x), "y": list(opt.start_y), "object_radius": assets.OBJECT_RADIUS,
                       "object_height": assets.OBJECT_HEIGHT, "object_mass": assets.OBJECT_MASS,
-                      "shelf_position": list(assets.SHELF_POSITION), "shelf_size": list(assets.SHELF_SIZE), "shelf_top": top},
+                      "shelf_position": list(assets.SHELF_POSITION), "shelf_size": list(assets.SHELF_SIZE), "shelf_top": top,
+                      # object minus tool point while carried (m); None: the policy did not carry it
+                      "held_offset": held["offset"] if held else None, "held_offset_spread_m": held["spread_m"] if held else None},
         evaluation_grid=evaluation_grid(opt), episode_s=opt.episode_s, policy_file="policy.pt",
         policy_sha256=file_sha256(out_dir / "policy.pt"),
-        notes=("teacher, privileged state; " + (f"checkpoint {Path(checkpoint).name}" if checkpoint else "UNTRAINED network (plumbing test)")),
+        notes=("teacher, privileged state; " + (f"checkpoint {Path(checkpoint).parent.name}/{Path(checkpoint).name}" if checkpoint
+                                                else "UNTRAINED network (plumbing test)")),
     )
     contract.save(out_dir / "contract.json")
-    env.close()
     return out_dir
 
 

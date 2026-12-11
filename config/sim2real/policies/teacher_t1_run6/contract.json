@@ -1,0 +1,304 @@
+{
+  "action_keys": [
+    "delta_x",
+    "delta_y",
+    "delta_z",
+    "gripper"
+  ],
+  "command_path": {
+    "ee_link": "tool_frame",
+    "fixed_gripper_position": null,
+    "gripper_close_position": 0.85,
+    "gripper_open_position": 0.0,
+    "guard": {
+      "enabled": true,
+      "gripper_close_position": 0.85,
+      "gripper_open_position": 0.0,
+      "no_go_boxes": [],
+      "no_go_margin": 0.02,
+      "plane_margin": 0.005,
+      "plane_z": 0.0,
+      "spheres_closed": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "spheres_open": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "workspace_max": [
+        0.45,
+        0.31,
+        0.5
+      ],
+      "workspace_min": [
+        0.13,
+        0.01,
+        0.02
+      ]
+    },
+    "has_gripper": true,
+    "ik_max_joint_step_rad": 0.2,
+    "ik_orientation_tolerance_rad": 0.03,
+    "ik_position_tolerance_m": 0.004,
+    "joint_names": [
+      "joint_1",
+      "joint_2",
+      "joint_3",
+      "joint_4",
+      "joint_5",
+      "joint_6"
+    ],
+    "limits": {
+      "box_max": [
+        0.4,
+        0.28,
+        0.24
+      ],
+      "box_min": [
+        0.24,
+        0.04,
+        0.05
+      ],
+      "control_period_s": 0.1,
+      "max_lead_m": 0.03,
+      "max_speed_m_s": 0.1,
+      "max_step_m": 0.01,
+      "step_size_m": 0.01
+    },
+    "max_joint_positions": [
+      2.68,
+      2.61,
+      2.61,
+      2.6,
+      2.53,
+      2.6
+    ],
+    "max_orientation_offset_rad": 0.15,
+    "max_relative_target": 0.1,
+    "min_joint_positions": [
+      -2.68,
+      -2.61,
+      -2.61,
+      -2.6,
+      -2.53,
+      -2.6
+    ],
+    "reset_joint_positions": [
+      0.323,
+      -0.356,
+      1.508,
+      1.571,
+      1.278,
+      -0.201
+    ],
+    "resync_after_s": 0.5,
+    "use_gripper": true
+  },
+  "control_period_s": 0.1,
+  "episode_s": 15.0,
+  "evaluation_grid": [
+    [
+      0.26,
+      0.06,
+      0.043
+    ],
+    [
+      0.26,
+      0.0867,
+      0.043
+    ],
+    [
+      0.26,
+      0.1133,
+      0.043
+    ],
+    [
+      0.26,
+      0.14,
+      0.043
+    ],
+    [
+      0.29,
+      0.06,
+      0.043
+    ],
+    [
+      0.29,
+      0.0867,
+      0.043
+    ],
+    [
+      0.29,
+      0.1133,
+      0.043
+    ],
+    [
+      0.29,
+      0.14,
+      0.043
+    ],
+    [
+      0.32,
+      0.06,
+      0.043
+    ],
+    [
+      0.32,
+      0.0867,
+      0.043
+    ],
+    [
+      0.32,
+      0.1133,
+      0.043
+    ],
+    [
+      0.32,
+      0.14,
+      0.043
+    ],
+    [
+      0.35,
+      0.06,
+      0.043
+    ],
+    [
+      0.35,
+      0.0867,
+      0.043
+    ],
+    [
+      0.35,
+      0.1133,
+      0.043
+    ],
+    [
+      0.35,
+      0.14,
+      0.043
+    ],
+    [
+      0.38,
+      0.06,
+      0.043
+    ],
+    [
+      0.38,
+      0.0867,
+      0.043
+    ],
+    [
+      0.38,
+      0.1133,
+      0.043
+    ],
+    [
+      0.38,
+      0.14,
+      0.043
+    ]
+  ],
+  "gripper_code": {
+    "close": 0,
+    "open": 2,
+    "stay": 1
+  },
+  "hash": "5a881695d6bca8c5e8a7e95480426c516229504db67c671976b83e3ba8d94d22",
+  "kinematics_signature": "a3fb5cf23b1c005d",
+  "notes": "teacher, privileged state; checkpoint 2026-12-10_15-31-40/model_300.pt",
+  "observation": {
+    "cameras": {},
+    "image_history": 1,
+    "previous_action": true,
+    "privileged_keys": [
+      "object_minus_tool.x",
+      "object_minus_tool.y",
+      "object_minus_tool.z",
+      "shelf_top.x",
+      "shelf_top.y",
+      "shelf_top.z"
+    ],
+    "state_keys": [
+      "joint_1.pos",
+      "joint_2.pos",
+      "joint_3.pos",
+      "joint_4.pos",
+      "joint_5.pos",
+      "joint_6.pos",
+      "gripper.pos",
+      "ee.x",
+      "ee.y",
+      "ee.z"
+    ]
+  },
+  "policy_file": "policy.pt",
+  "policy_sha256": "7649c4350cb3a042d2809faa6537a6044e81e6c572c43ae8a68a98f5282da2e9",
+  "robot_type": "gen3_lite_hil",
+  "simulated_arm": {
+    "action_time_s": 0.2,
+    "actuator_damping_ratio": [
+      0.0,
+      0.0
+    ],
+    "actuator_delay_s": [
+      0.0,
+      0.01
+    ],
+    "actuator_natural_freq_hz": [
+      0.0,
+      0.0
+    ],
+    "simulator": "mjlab / MuJoCo Warp. Restock position actuators with joint damping x (0.63, 0.41, 0.53, 0.44, 0.41, 0.44) and finger damping x 0.267, fitted to recordings of the real arm under config/gen3_lite_ros2_controllers_streaming.yaml (9 Dec 2026; mjlab_gen3_lite.real2sim). Training varied: arm damping x 0.7 to 1.4, finger damping x 0.75 to 1.35, gripper open rest 0 to 0.08, closed stop 0.81 to 0.85, object mass x 0.5 to 2.5, finger friction x 0.4 to 1, command bias 0.003 rad, told object position off by up to 8 mm.",
+    "trajectory_interpolation": "linear",
+    "trajectory_start": "desired"
+  },
+  "start_region": {
+    "held_offset": [
+      -0.0039,
+      -0.0018,
+      -0.0445
+    ],
+    "held_offset_spread_m": [
+      0.0056,
+      0.0061,
+      0.0152
+    ],
+    "object_height": 0.086,
+    "object_mass": 0.085,
+    "object_radius": 0.0254,
+    "shelf_position": [
+      0.32,
+      0.24,
+      0.04
+    ],
+    "shelf_size": [
+      0.12,
+      0.1,
+      0.08
+    ],
+    "shelf_top": [
+      0.32,
+      0.24,
+      0.08
+    ],
+    "x": [
+      0.26,
+      0.38
+    ],
+    "y": [
+      0.06,
+      0.14
+    ]
+  },
+  "task": "T1_cylinder_to_shelf",
+  "version": 1
+}

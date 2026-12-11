@@ -11,6 +11,19 @@ here, all in code so the source file stays untouched:
     the wrist's z axis, yawed 90 degrees), and a ``wrist`` camera is kept;
   * the T1 cylinder and shelf are separate entities (mjlab allows one free body each).
 
+Calibration to the real arm. The restock model was fitted to an arm under the stock
+controller yaml. On 9 Dec 2026 this arm was recorded under the streaming yaml
+(``recordings/``, ``docs/GEN3_LITE_REAL2SIM_RESULTS.md``), and three things are set from
+those recordings here, by ``python -m mjlab_gen3_lite.real2sim --fit``:
+
+  * ``ARM_DAMPING_SCALE``: a joint's damping over its actuator gain is its lag behind a
+    moving command. As shipped that is 50 ms on every joint; the real arm lags 20 to 32 ms;
+  * ``FINGER_DAMPING_SCALE``: the fingers close at their force limit over their damping,
+    0.40 driver units/s as shipped against 1.52 measured;
+  * ``gripper_reading``: what the driver reports at the two ends of the travel.
+
+``mjlab_gen3_lite/tests/test_real2sim.py`` holds the model to the recordings.
+
 Gripper convention. The real driver reports ``right_finger_bottom_joint`` as 0.0 open to
 0.85 closed. The restock model's joint of the same name runs the other way round
 (0.96 open, about 0.11 at the driver's 0.85): the ROS 2 URDF flips the axis. The two
@@ -38,7 +51,29 @@ ARM_JOINTS = tuple(f"joint_{i}" for i in range(1, 7))
 FINGER_JOINTS = ("right_finger_bottom_joint", "left_finger_bottom_joint", "right_finger_tip_joint", "left_finger_tip_joint")
 GRIPPER_MODEL_OPEN = 0.96
 TOOL_OFFSET_Z = 0.130  # end_effector_link -> tool_frame, from the driver's URDF
+PHYSICS_DT = 0.0025
 
+# Multipliers on the restock model's joint damping (see "Calibration" above).
+ARM_DAMPING_SCALE = (0.63, 0.41, 0.53, 0.44, 0.41, 0.44)  # lags 31, 21, 27, 22, 21, 22 ms
+FINGER_DAMPING_SCALE = 0.267  # 1.5 driver units/s
+# The driver's reading at the ends of the travel. Asked to open (0.0), the real gripper
+# runs on to its stop and reads -0.072, then relaxes to about -0.02 over a few seconds.
+# Asked to close on nothing (0.85), it stops at 0.830.
+GRIPPER_OPEN_REST = 0.04
+GRIPPER_CLOSED_STOP = 0.83
+GRIPPER_REST_BAND = 0.08  # the reading follows the joint again this far from the open end
+
+
+def gripper_reading(value, open_rest=GRIPPER_OPEN_REST, closed_stop=GRIPPER_CLOSED_STOP):
+    """The model's gripper value (0 open .. 0.85 closed, from the joint) -> what the real
+    driver would report. ``value`` is a float, a numpy array or a torch tensor;
+    ``open_rest`` and ``closed_stop`` may be per-environment tensors."""
+    if hasattr(value, "clamp"):  # torch
+        stop = closed_stop if hasattr(closed_stop, "shape") else value.new_tensor(closed_stop)
+        return value.minimum(stop) - open_rest * (1.0 - value / GRIPPER_REST_BAND).clamp(0.0, 1.0)
+    value = np.asarray(value, float)
+    out = np.minimum(value, closed_stop) - open_rest * np.clip(1.0 - value / GRIPPER_REST_BAND, 0.0, 1.0)
+    return float(out) if out.ndim == 0 else out
 
 
 def restock_xml() -> Path:
@@ -57,8 +92,15 @@ def driver_to_model_gripper(value):
     return theta, -theta, tip, tip
 
 
-def robot_spec() -> mujoco.MjSpec:
+def robot_spec(arm_damping_scale=None, finger_damping_scale: float | None = None) -> mujoco.MjSpec:
+    """The arm and gripper of the T1 scene. The damping scales default to the calibrated
+    ones; ``real2sim`` passes others to fit them."""
     spec = mujoco.MjSpec.from_file(str(restock_xml()))
+    arm_scale = ARM_DAMPING_SCALE if arm_damping_scale is None else arm_damping_scale
+    finger_scale = FINGER_DAMPING_SCALE if finger_damping_scale is None else finger_damping_scale
+    for name, scale in (*zip(ARM_JOINTS, arm_scale, strict=True), *((n, finger_scale) for n in FINGER_JOINTS)):
+        joint = spec.joint(name)
+        joint.damping = [float(joint.damping[0]) * float(scale), *(float(v) for v in joint.damping[1:])]
     for name in ("bottle", "goal"):
         spec.delete(spec.body(name))
     for name in ("floor", "pick_table", "undershelf_table", "shelf"):
@@ -105,7 +147,7 @@ def _add_fingertip_sites(spec: mujoco.MjSpec, band: float = 0.01) -> None:
         spec.body(f"{side}_finger_dist_link").add_site(name=f"{side}_fingertip", pos=local, size=(0.003,) * 3, group=4)
 
 
-def object_spec(shape: str = "prism", sides: int = 24) -> mujoco.MjSpec:
+def object_spec(shape: str = "prism", sides: int = 24, radius: float | None = None, height: float | None = None) -> mujoco.MjSpec:
     """The cylinder, with the restock can's contact values.
 
     ``shape="prism"`` (default) models it as a convex mesh, a regular prism with
@@ -116,17 +158,18 @@ def object_spec(shape: str = "prism", sides: int = 24) -> mujoco.MjSpec:
     jitters; the prism gets a contact patch. ``shape="cylinder"`` is the primitive,
     kept for comparison (see ``check_rest``).
     """
+    radius, height = OBJECT_RADIUS if radius is None else radius, OBJECT_HEIGHT if height is None else height
     spec = mujoco.MjSpec()
     body = spec.worldbody.add_body(name="object")
     body.add_freejoint(name="object_free")
     common = dict(name="object_geom", mass=OBJECT_MASS, contype=1, conaffinity=3, condim=3, friction=(0.20, 0.002, 0.0001),
                   solref=(0.006, 1.40), rgba=(0.90, 0.45, 0.12, 1.0))
     if shape == "cylinder":
-        body.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=(OBJECT_RADIUS, OBJECT_HEIGHT / 2, 0.0), **common)
+        body.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=(radius, height / 2, 0.0), **common)
     elif shape == "prism":
         angles = np.linspace(0.0, 2 * np.pi, sides, endpoint=False)
-        ring = np.stack([OBJECT_RADIUS * np.cos(angles), OBJECT_RADIUS * np.sin(angles)], axis=1)
-        verts = np.concatenate([np.column_stack([ring, np.full(sides, z)]) for z in (-OBJECT_HEIGHT / 2, OBJECT_HEIGHT / 2)])
+        ring = np.stack([radius * np.cos(angles), radius * np.sin(angles)], axis=1)
+        verts = np.concatenate([np.column_stack([ring, np.full(sides, z)]) for z in (-height / 2, height / 2)])
         spec.add_mesh(name="object_prism", uservert=verts.astype(np.float32).ravel().tolist())
         body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname="object_prism", **common)
     else:
